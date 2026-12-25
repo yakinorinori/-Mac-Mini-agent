@@ -22,7 +22,7 @@ from ops.system import (
 PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 THROTTLE_SECONDS = 30
 REQUIRED_ENV_FILES = ("prod", "ops")
-AGENT_SERVICES = ("prod", "ops", "runner")
+AGENT_SERVICES = ("prod", "ops", "runner", "devloop")
 
 
 def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
@@ -33,19 +33,22 @@ def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
         "staging": root / "staging",
         "ops": ops_repo,
         "runner": ops_repo,
+        "devloop": ops_repo,
     }[target]
     arguments = {
         "prod": ["main.py"],
         "staging": ["main.py"],
         "ops": ["-m", "ops.bot"],
         "runner": ["-m", "ops.runner"],
+        "devloop": ["-m", "ops.devloop"],
     }[target]
-    env_name = "ops" if target == "runner" else target
+    env_name = "ops" if target in ("runner", "devloop") else target
     environment = {
         "AGENT_ENV_FILE": str(state / f"{env_name}.env"),
         "AGENT_STATE_DIR": str(state),
         "AGENT_NAME": target,
-        "PATH": PATH,
+        # 開発ループは ~/.local/bin の claude を使う
+        "PATH": f"{Path.home() / '.local' / 'bin'}:{PATH}" if target == "devloop" else PATH,
         "PYTHONUNBUFFERED": "1",
     }
     data = {
@@ -60,6 +63,8 @@ def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
 
     if target == "runner":
         data["QueueDirectories"] = [str(state / "requests")]
+    elif target == "devloop":
+        data["QueueDirectories"] = [str(state / "dev-requests")]
     elif target == "staging":
         data["RunAtLoad"] = True
     else:
@@ -90,12 +95,12 @@ def _bootout(target: str):
 def _prepare_state(root: Path):
     state = root / "state"
 
-    for directory in (state, state / "logs", state / "heartbeat", state / "requests"):
+    for directory in (state, state / "logs", state / "heartbeat", state / "requests", state / "dev-requests"):
         directory.mkdir(parents=True, exist_ok=True)
         directory.chmod(0o700)
 
 
-def install(ops_repo: Path, root: Path, ref="main", dry_run=False) -> int:
+def install(ops_repo: Path, root: Path, ref="main", dry_run=False, only=None) -> int:
     state = root / "state"
     errors = [error for name in REQUIRED_ENV_FILES for error in check_env_file(state / f"{name}.env")]
 
@@ -123,7 +128,7 @@ def install(ops_repo: Path, root: Path, ref="main", dry_run=False) -> int:
 
     staging_plist_path().write_bytes(render_plist("staging", ops_repo, root))
 
-    for target in AGENT_SERVICES:
+    for target in (only,) if only else AGENT_SERVICES:
         path = plist_path(target)
         path.parent.mkdir(parents=True, exist_ok=True)
         _bootout(target)
@@ -154,13 +159,14 @@ def main(argv=None) -> int:
     parser.add_argument("--uninstall", action="store_true")
     parser.add_argument("--ref", default="main", help="最初に本番へ置くブランチ")
     parser.add_argument("--root", type=Path, default=Path.home() / "agent")
+    parser.add_argument("--only", choices=AGENT_SERVICES, help="このサービスだけ登録し直す（他は止めない）")
     args = parser.parse_args(argv)
 
     if args.uninstall:
         return uninstall()
 
     return install(
-        Path(__file__).resolve().parent.parent, args.root, ref=args.ref, dry_run=args.dry_run,
+        Path(__file__).resolve().parent.parent, args.root, ref=args.ref, dry_run=args.dry_run, only=args.only,
     )
 
 

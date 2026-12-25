@@ -17,7 +17,7 @@ from telegram.ext import (
 from approvals import DEFAULT_TTL_SECONDS, ApprovalStore
 from config import ALLOWED_TELEGRAM_USER_IDS, TOKEN
 from heartbeat import current_commit, write_heartbeat
-from ops import system
+from ops import devloop, system
 from ops.deploy import default_paths, is_valid_branch, link_target
 from store import DB_NAME, summarize_runs
 
@@ -45,7 +45,12 @@ HELP = """運用コマンド:
 /stop_staging stagingを停止
 /stop_prod 本番Botを停止（承認あり）
 /start_prod 本番Botを再開（承認あり）
-/restart prod|ops|remote-control 再起動（承認あり）"""
+/restart prod|ops|remote-control 再起動（承認あり）
+
+開発ループ:
+/dev 依頼文 Claude Codeで実装→テスト→PR作成（マージは別途指示）
+/dev_status 開発の進み具合と待機中の件数
+/dev_cancel 実行中と待機中の開発を取り消す"""
 
 approvals = ApprovalStore()
 
@@ -229,7 +234,7 @@ async def show_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target = context.args[0] if len(context.args) == 1 else None
 
     if target not in system.LABELS:
-        await update.message.reply_text("使い方: /logs prod|staging|ops|runner|remote-control")
+        await update.message.reply_text("使い方: /logs prod|staging|ops|runner|remote-control|devloop")
         return
 
     text = await asyncio.to_thread(system.tail_log, target)
@@ -324,6 +329,66 @@ async def request_deploy_staging(update: Update, context: ContextTypes.DEFAULT_T
         ("deploy_staging", branch),
         f"stagingへ {branch} を反映します。stagingはこのMac上で実際に操作を実行できます。",
     )
+
+
+def dev_task_text(message_text: str) -> str:
+    """「/dev 依頼文」から依頼文を取り出す。改行を保つため引数ではなく本文から切り出す。"""
+
+    head, _, rest = (message_text or "").partition(" ")
+    if "\n" in head:
+        head, _, extra = head.partition("\n")
+        rest = extra + (" " + rest if rest else "")
+    return rest.strip()
+
+
+async def request_dev(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    task = dev_task_text(update.message.text)
+
+    if not devloop.valid_task(task):
+        await update.message.reply_text(
+            f"使い方: /dev 依頼文（1〜{devloop.MAX_TASK_LENGTH}文字。改行も使えます）\n"
+            "例: /dev /stats に学習ルールの経路の件数も出す"
+        )
+        return
+
+    paths = devloop.default_paths()
+    ahead = len(devloop.pending_requests(paths)) + (1 if devloop.read_status(paths) else 0)
+    job_id = devloop.enqueue(paths, task)
+    await update.message.reply_text(
+        f"🛠 開発依頼を受け付けました（{job_id}、前に{ahead}件）。\n"
+        "Claude Codeが実装とテストを行い、PRを作ったら通知します。マージは指示があるまで行いません。"
+    )
+
+
+async def show_dev_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    paths = devloop.default_paths()
+    status = devloop.read_status(paths)
+    waiting = len(devloop.pending_requests(paths))
+
+    if status:
+        text = (
+            f"🛠 実行中: {status.get('task')}\n"
+            f"段階: {status.get('phase')}（{status.get('round')}/{devloop.MAX_ROUNDS}回目）、"
+            f"開始 {system.age_text(status.get('started', time.time()))}"
+        )
+    else:
+        text = "実行中の開発はありません。"
+
+    await update.message.reply_text(f"{text}\n待機中: {waiting}件")
+
+
+async def cancel_dev(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    paths = devloop.default_paths()
+    running = devloop.read_status(paths)
+    removed = devloop.request_cancel(paths)
+    lines = []
+
+    if running:
+        lines.append(f"実行中の開発を止めています: {running.get('task')}（止まったら通知します）")
+    if removed:
+        lines.append(f"待機中の開発を{removed}件取り消しました。")
+
+    await update.message.reply_text("\n".join(lines) or "取り消せる開発はありません。")
 
 
 async def stop_staging(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -446,6 +511,9 @@ def build_application():
         ("rollback", request_rollback),
         ("deploy_staging", request_deploy_staging),
         ("stop_staging", stop_staging),
+        ("dev", request_dev),
+        ("dev_status", show_dev_status),
+        ("dev_cancel", cancel_dev),
     ]:
         app.add_handler(CommandHandler(name, handler, filters=allowed))
 
