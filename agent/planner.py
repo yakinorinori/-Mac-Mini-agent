@@ -6,10 +6,14 @@ from datetime import datetime
 from openai import APIConnectionError, NotFoundError, OpenAI
 from agent.models import Plan, Step
 from agent.calendar_rules import parse_calendar_request
+from agent.loop import Decision, format_history, strip_loop_prefix
 from agent.routing import is_screenshot_request, rule_level
 from agent.schemas import PlanValidationError, build_plan
 from config import OLLAMA_BASE_URL, MODEL_ROUTER
 
+
+# 実行ループで進める難易度
+LOOP_LEVELS = ("hard",)
 
 # 難易度の定義
 DIFFICULTY_LEVELS = ["easy", "medium", "hard", "api", "impossible"]
@@ -260,6 +264,15 @@ JSONのみ出力してください。"""
                 preapproved=True,
             )
 
+        # 「じっくり」で始まる依頼は、分類を省いて実行ループで進める
+        loop_task = strip_loop_prefix(intent.text)
+
+        if loop_task:
+            self._route = "loop:prefix"
+            self._model = MODEL_ROUTER["medium"]
+            print("[Planner] 経路=loop:prefix")
+            return Plan(steps=[], message="", delay=None, loop=True, task=loop_task)
+
         # スクリーンショットだけの依頼はLLMを通さない
         if is_screenshot_request(intent.text):
             self._route = "rule:screenshot"
@@ -317,6 +330,13 @@ JSONのみ出力してください。"""
                 delay=None,
             )
 
+        # 複数の手順や判断が必要な依頼は、1手ずつ結果を見ながら進める
+        if difficulty in LOOP_LEVELS:
+            models = self._local_models_for(difficulty)
+            self._route, self._model = f"loop:{route}", models[0] if models else ""
+            print(f"[Planner] 経路=loop:{route}")
+            return Plan(steps=[], message="", delay=None, loop=True, task=intent.text)
+
         # ③ 担当モデルから順に試す(失敗時も外部APIへは送らない)
         last_error = None
 
@@ -332,6 +352,93 @@ JSONのみ出力してください。"""
 
         self._route = f"{route}:failed"
         return self._failure_plan(last_error)
+
+    # ── 実行ループの1手 ───────────────────────────
+
+    def decide_next(self, task: str, history, model: str):
+        """これまでの結果を見て、次の1手か完了かを決める。決められなければ None を返す。"""
+
+        now = datetime.now()
+        weekday_ja = ["月", "火", "水", "木", "金", "土", "日"][now.weekday()]
+        prompt = f"""あなたはMacMiniを操作するアシスタントです。
+ユーザーの依頼を、ツールを1つずつ実行しながら進めています。
+これまでの結果を見て、次に実行するツールを1つだけ選ぶか、依頼が完了したかを判断してください。
+
+【現在日時】
+{now.strftime('%Y/%m/%d')}（{weekday_ja}曜日） {now.strftime('%H:%M')}
+
+【ツール一覧】
+{self._build_tools_description()}
+
+【ユーザーの依頼】
+{task}
+
+【これまでの実行結果】
+{format_history(history)}
+
+【判断の決まり】
+- 次の1手だけを選ぶ。まとめて複数を選ばない
+- 前の結果がエラーなら、原因を考えて別の方法を選ぶか、完了にして理由を伝える
+- 同じ操作を繰り返さない
+- ツールで実現できない部分は実行せず、完了にして伝える
+
+【出力形式】
+次の手がある場合:
+{{"done": false, "step": {{"tool": "ツール名", "args": {{"引数名": "値"}}, "reason": "理由"}}}}
+完了の場合:
+{{"done": true, "message": "ユーザーへの報告（日本語）"}}
+JSONのみ出力してください。"""
+
+        response = self.ollama_client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0,
+        )
+
+        return self._parse_decision(response.choices[0].message.content or "")
+
+    def decide_loop_step(self, task: str, history, first_model: str):
+        """first_model から順にローカルモデルを試して次の1手を決める（外部APIへは送らない）。"""
+
+        models = list(dict.fromkeys([m for m in [first_model, *self._local_models_for("hard")] if m]))
+
+        for model in models:
+            try:
+                return self.decide_next(task, history, model)
+            except Exception as e:
+                print(f"[Planner] 実行ループ モデル={model} エラー: {type(e).__name__}")
+
+        return None
+
+    def _parse_decision(self, content: str):
+        """判断のJSONを読み、次の手はスキーマで検証する。形式が不正なら None。"""
+
+        content = _THINK_BLOCK.sub("", content).strip()
+
+        if content.startswith("```"):
+            content = content.split("```")[1]
+            if content.startswith("json"):
+                content = content[4:]
+
+        try:
+            data = json.loads(content.strip())
+        except json.JSONDecodeError:
+            return None
+
+        if not isinstance(data, dict):
+            return None
+
+        if data.get("done") is True or not data.get("step"):
+            message = data.get("message")
+            return Decision(message=message if isinstance(message, str) else "")
+
+        try:
+            plan = build_plan({"steps": [data["step"]], "message": ""}, self.registry)
+        except PlanValidationError as e:
+            print(f"[Planner] 次の手を検証できません: {e}")
+            return None
+
+        return Decision(step=plan.steps[0]) if plan.steps else None
 
     def _local_models_for(self, difficulty: str) -> list[str]:
         """担当モデル → 上位モデル → 下位モデルの順に、ローカルモデルを重複なく返す。"""

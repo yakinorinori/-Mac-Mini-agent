@@ -170,7 +170,7 @@ def test_without_learned_rule_classifier_is_used():
     planner, create = _planner(lambda text: None)
     plan = planner.plan(Intent("画面ちょうだい"))
     planner._classify.assert_called_once()
-    assert plan.route == "classify:hard"
+    assert plan.route == "loop:classify:hard"
 
 
 def test_fixed_rules_take_priority_over_learned_rules():

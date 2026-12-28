@@ -1,6 +1,7 @@
 import asyncio
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,9 @@ from telegram.ext import (
 
 from approvals import DEFAULT_TTL_SECONDS
 from config import ALLOWED_TELEGRAM_USER_IDS, TOKEN
+from agent import loop as agent_loop
 from agent.agent import Agent
+from agent.models import Plan
 from agent.learned_rules import MIN_SUCCESSES, WINDOW_DAYS, normalize_key
 from agent.executor import ToolManager
 from agent.schemas import plan_requires_approval
@@ -58,7 +61,7 @@ MAX_VOICE_SECONDS = 120
 VOICE_REPLY_SETTING = "voice_reply"
 
 # 読み上げない返信(途中経過、文字起こしの表示、操作フロー、学習ルールの提案)
-SILENT_PREFIXES = ("⏳", "📥", "🎙", "🔧", "🧠")
+SILENT_PREFIXES = ("⏳", "📥", "🎙", "🔧", "🧠", "🔁")
 APPROVAL_QUESTION = "この内容で実行しますか"
 SPOKEN_APPROVAL = "実行してよいか、ボタンで確認してください。"
 
@@ -88,29 +91,102 @@ def build_voice_filter(allowed_user_ids):
     return build_user_filter(allowed_user_ids) & filters.VOICE
 
 
+async def send_step_result(message, step, result) -> bool:
+    """1手の結果のうち、ユーザーへ返すもの(検索結果、スクリーンショット)を送る。送信を確認できなければFalse。"""
+
+    if step.tool == "google_search" and result:
+        await message.reply_text(result)
+
+    if step.tool == "take_screenshot" and result:
+        with open(result, "rb") as photo:
+            try:
+                await message.reply_photo(
+                    photo,
+                    read_timeout=PHOTO_TIMEOUT_SECONDS,
+                    write_timeout=PHOTO_TIMEOUT_SECONDS,
+                )
+            except TimedOut:
+                # 届いている場合があるので、重複を避けて自動で再送しない
+                await message.reply_text(
+                    "⚠️ 画像の送信完了を確認できませんでした。届いていなければ、もう一度送ってください。"
+                )
+                return False
+
+    return True
+
+
 async def send_results(message, plan, results):
     """実行結果をユーザーへ返す。take_screenshotの結果(画像パス)は画像として送信する。"""
 
     for step, result in results:
-        if step.tool == "google_search" and result:
-            await message.reply_text(result)
-
-        if step.tool == "take_screenshot" and result:
-            with open(result, "rb") as photo:
-                try:
-                    await message.reply_photo(
-                        photo,
-                        read_timeout=PHOTO_TIMEOUT_SECONDS,
-                        write_timeout=PHOTO_TIMEOUT_SECONDS,
-                    )
-                except TimedOut:
-                    # 届いている場合があるので、重複を避けて自動で再送しない
-                    await message.reply_text(
-                        "⚠️ 画像の送信完了を確認できませんでした。届いていなければ、もう一度送ってください。"
-                    )
-                    return
+        if not await send_step_result(message, step, result):
+            return
 
     await message.reply_text(plan.message or "完了しました。")
+
+
+# 実行中の実行ループ。/cancel で次の手の前に止めるため、利用者ごとに止める合図を持つ
+active_loops: dict = {}
+
+LOOP_STATUS = {
+    agent_loop.DONE: "succeeded",
+    agent_loop.CANCELLED: "rejected",
+    agent_loop.NEEDS_APPROVAL: "handed_off",
+}
+
+
+async def run_agent_loop(update: Update, plan, text):
+    """1手ずつ実行し、結果を見て次の手を決める。承認が必要な手はボタンでの確認へ回す。"""
+
+    owner = update.effective_user.id
+    message = update.message
+    stop = threading.Event()
+    active_loops[owner] = stop
+    started = time.monotonic()
+
+    await message.reply_text(
+        f"🔁 1手ずつ結果を見ながら進めます（最大{agent_loop.MAX_STEPS}手）。/cancel で次の手の前に止まります。"
+    )
+
+    async def on_step(index, step, value, error):
+        await message.reply_text(f"🔁 {index}/{agent_loop.MAX_STEPS} {step.tool}" + (" ⚠️ エラー" if error else ""))
+
+        if not error:
+            await send_step_result(message, step, value)
+
+    try:
+        outcome = await agent_loop.run_loop(
+            decide=lambda history: agent.planner.decide_loop_step(plan.task, history, plan.model),
+            execute=tm.execute,
+            requires_approval=lambda step: plan_requires_approval(Plan(steps=[step]), tm.registry),
+            on_step=on_step,
+            cancelled=stop.is_set,
+        )
+    finally:
+        active_loops.pop(owner, None)
+
+    executed = Plan(
+        steps=outcome.executed, message=outcome.message,
+        route=plan.route, model=plan.model, plan_seconds=outcome.decide_seconds,
+    )
+    store.record_run(executed, LOOP_STATUS.get(outcome.status, "failed"), time.monotonic() - started, text)
+
+    if executed.steps:
+        app_context.add(text, executed)
+
+    if outcome.status == agent_loop.NEEDS_APPROVAL:
+        await message.reply_text(f"🔁 次の操作は確認が必要なため、ループを止めました（{len(executed.steps)}手実行済み）。")
+        pending = Plan(
+            steps=[outcome.pending], message=outcome.message or "実行しました。",
+            route="loop:approval", model=plan.model,
+        )
+        await request_approval(update, pending, text)
+        return
+
+    if outcome.status == agent_loop.DONE:
+        await message.reply_text(outcome.message)
+    else:
+        await message.reply_text(f"⚠️ {outcome.message}（{len(executed.steps)}手実行済み）")
 
 
 class RecordingMessage:
@@ -423,6 +499,10 @@ async def handle_text(update: Update, text: str, from_voice=False):
         await update.message.reply_text("分かりませんでした")
         return
 
+    if plan.loop:
+        await run_agent_loop(update, plan, text)
+        return
+
     if not plan.steps:
         # 実行するものがない（対応不可やLLMの失敗）。返答だけ送る
         store.record_run(plan, "no_steps", 0, text)
@@ -575,10 +655,20 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if removed:
         cancelled += [f"遅延実行 {removed}件"]
 
-    lines = [f"🚫 取り消しました: {label}" for label in cancelled] or ["取り消せる処理はありません。"]
+    loop_stop = active_loops.get(owner)
+
+    if loop_stop is not None:
+        loop_stop.set()
+
+    lines = [f"🚫 取り消しました: {label}" for label in cancelled]
+
+    if loop_stop is not None:
+        lines.append("🔁 実行ループを次の手の前に止めます。")
+
+    lines = lines or ["取り消せる処理はありません。"]
     running = jobs.running_label(owner)
 
-    if running:
+    if running and loop_stop is None:
         lines.append(f"実行中の処理は止められません: {running}")
 
     await update.message.reply_text("\n".join(lines))

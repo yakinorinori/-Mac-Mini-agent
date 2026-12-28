@@ -100,9 +100,10 @@ def test_rule_skips_classifier_and_uses_rule_model():
 
 def test_complex_request_still_uses_classifier():
     planner, create = _planner()
-    planner.plan(Intent("来週の予定を調べて、重なりを直して"))
+    plan = planner.plan(Intent("来週の予定を調べて、重なりを直して"))
     planner._classify.assert_called_once()
-    assert create.call_args.kwargs["model"] == config.MODEL_ROUTER["hard"]
+    assert plan.loop and plan.model == config.MODEL_ROUTER["hard"]
+    create.assert_not_called()
 
 
 def test_rule_routing_keeps_local_fallback():
