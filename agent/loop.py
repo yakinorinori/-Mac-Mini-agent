@@ -7,7 +7,7 @@
 - 最大 MAX_STEPS 手、全体 TIME_LIMIT_SECONDS 秒
 - 同じツールと引数が2回続いた、エラーが2回続いた
 - /cancel（次の手の前に止まる）
-- 承認が必要な操作が出た（ループを終え、その操作を通常の承認ボタンで確認する）
+- 承認が必要な操作が出た（その操作を通常の承認ボタンで確認する。承認されたら結果を履歴に加えて続きを進める）
 """
 import asyncio
 import json
@@ -68,10 +68,12 @@ class LoopResult:
     pending: Optional[Step] = None
     decide_seconds: float = 0.0
 
+    first_new: int = 0
+
     @property
     def executed(self) -> list:
-        """実行した手（承認待ちで止めた手は含まない）。"""
-        return [o.step for o in self.history]
+        """今回実行した手（承認待ちで止めた手と、続ける前の手は含まない）。"""
+        return [o.step for o in self.history[self.first_new:]]
 
 
 def observe(step: Step, result) -> str:
@@ -85,6 +87,23 @@ def observe(step: Step, result) -> str:
 
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
     return text[:MAX_OBSERVATION_CHARS]
+
+
+def history_to_state(history) -> list:
+    """承認待ちと一緒に保存するため、履歴を辞書にする（結果は要約の文字だけ残す）。"""
+
+    return [
+        {"tool": o.step.tool, "args": o.step.args, "reason": o.step.reason, "text": o.text, "error": o.error}
+        for o in history
+    ]
+
+
+def history_from_state(items) -> list:
+    return [
+        Observation(Step(tool=i["tool"], args=i.get("args") or {}, reason=i.get("reason", "")),
+                    None, i.get("text", ""), bool(i.get("error")))
+        for i in items or []
+    ]
 
 
 def format_history(history) -> str:
@@ -110,17 +129,23 @@ async def run_loop(
     max_steps=MAX_STEPS,
     time_limit=TIME_LIMIT_SECONDS,
     clock=time.monotonic,
+    history=None,               # 承認の後に続ける時の、それまでの履歴
 ) -> LoopResult:
 
     started = clock()
-    history = []
+    history = list(history or [])
+    first_new = len(history)
     decide_seconds = 0.0
     errors_in_row = 0
 
     def result(status, message="", pending=None):
-        return LoopResult(status, message, history, pending, round(decide_seconds, 2))
+        outcome = LoopResult(status, message, history, pending, round(decide_seconds, 2))
+        outcome.first_new = first_new
+        return outcome
 
-    for index in range(1, max_steps + 1):
+    while True:
+        index = len(history) + 1
+
         if cancelled():
             return result(CANCELLED, "取り消しました。")
 
@@ -136,6 +161,10 @@ async def run_loop(
 
         if decision.step is None:
             return result(DONE, decision.message or "完了しました。")
+
+        # 上限に達していても、完了の判断だけは受け付ける（上で返している）
+        if index > max_steps:
+            return result(LIMIT, f"{max_steps}手で終わらなかったため止めました。")
 
         step = decision.step
 
@@ -163,5 +192,3 @@ async def run_loop(
         errors_in_row = 0
         history.append(Observation(step, value, observe(step, value)))
         await on_step(index, step, value, False)
-
-    return result(LIMIT, f"{max_steps}手で終わらなかったため止めました。")

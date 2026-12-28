@@ -100,6 +100,7 @@ def plan_from_json(data: str) -> Plan:
         route=raw.get("route", ""),
         model=raw.get("model", ""),
         plan_seconds=raw.get("plan_seconds", 0.0),
+        loop_state=raw.get("loop_state"),
     )
 
 

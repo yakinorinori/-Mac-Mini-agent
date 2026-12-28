@@ -32,6 +32,8 @@ class Plan:
     # 実行ループで進める依頼。steps は空で、task に依頼文が入る。Plannerだけが設定する
     loop: bool = False
     task: str = ""
+    # 実行ループから承認へ回した手に付ける。承認後に続きを進めるための状態（依頼文、モデル、履歴）
+    loop_state: Optional[dict] = None
 
     def describe(self) -> str:
         """ユーザーに提示する「使用するツールと操作フロー」のテキストを組み立てる。"""
