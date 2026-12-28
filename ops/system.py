@@ -17,6 +17,7 @@ LABELS = {
     "runner": "com.agent.runner",
     "remote-control": "com.agent.remote-control",
     "devloop": "com.agent.devloop",
+    "mljob": "com.agent.mljob",
 }
 GITHUB_REPOSITORY = "yakinorinori/-Mac-Mini-agent"
 LOG_MAX_BYTES = 5 * 1024 * 1024

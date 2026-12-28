@@ -17,7 +17,7 @@ from telegram.ext import (
 from approvals import DEFAULT_TTL_SECONDS, ApprovalStore
 from config import ALLOWED_TELEGRAM_USER_IDS, TOKEN
 from heartbeat import current_commit, write_heartbeat
-from ops import devloop, system
+from ops import devloop, mljobs, system
 from ops.deploy import default_paths, is_valid_branch, link_target
 from store import DB_NAME, summarize_runs
 
@@ -50,7 +50,13 @@ HELP = """運用コマンド:
 開発ループ:
 /dev 依頼文 Claude Codeで実装→テスト→PR作成（マージは別途指示）
 /dev_status 開発の進み具合と待機中の件数
-/dev_cancel 実行中と待機中の開発を取り消す"""
+/dev_cancel 実行中と待機中の開発を取り消す
+
+実験（~/agent/experiments.toml に登録したもの）:
+/jobs 登録済みの実験と状況
+/job_run 名前 実験を始める
+/job_status 実行中の実験の経過と指標
+/job_stop 実行中と待機中の実験を止める"""
 
 approvals = ApprovalStore()
 
@@ -234,7 +240,7 @@ async def show_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target = context.args[0] if len(context.args) == 1 else None
 
     if target not in system.LABELS:
-        await update.message.reply_text("使い方: /logs prod|staging|ops|runner|remote-control|devloop")
+        await update.message.reply_text("使い方: /logs prod|staging|ops|runner|remote-control|devloop|mljob")
         return
 
     text = await asyncio.to_thread(system.tail_log, target)
@@ -391,6 +397,86 @@ async def cancel_dev(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines) or "取り消せる開発はありません。")
 
 
+def _experiments_or_error():
+    try:
+        return mljobs.load_experiments(mljobs.default_paths().config), None
+    except mljobs.ConfigError as e:
+        return {}, f"⚠️ 実験の設定に誤りがあります: {e}"
+
+
+async def list_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    paths = mljobs.default_paths()
+    experiments, error = _experiments_or_error()
+
+    if error:
+        await update.message.reply_text(error)
+        return
+    if not experiments:
+        await update.message.reply_text(
+            f"登録された実験はありません。Mac miniの {paths.config} に書いてください（書き方は ops/mljobs.py）。"
+        )
+        return
+
+    status = mljobs.read_status(paths)
+    lines = ["🧪 登録済みの実験:"]
+    for name, experiment in experiments.items():
+        running = " ← 実行中" if status and status.get("name") == name else ""
+        lines.append(f"・{name}（上限 {mljobs.minutes_text(experiment.timeout_minutes * 60)}）{running}")
+    lines.append(f"待機中: {len(mljobs.pending_requests(paths))}件。/job_run 名前 で始めます。")
+    await update.message.reply_text("\n".join(lines))
+
+
+async def run_job(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    name = (context.args[0] if context and context.args else "").strip()
+    experiments, error = _experiments_or_error()
+
+    if error:
+        await update.message.reply_text(error)
+        return
+    if name not in experiments:
+        await update.message.reply_text("使い方: /job_run 名前（登録済みの名前は /jobs で確認）")
+        return
+
+    paths = mljobs.default_paths()
+    ahead = len(mljobs.pending_requests(paths)) + (1 if mljobs.read_status(paths) else 0)
+    mljobs.enqueue(paths, name)
+    await update.message.reply_text(f"🧪 実験 {name} を受け付けました（前に{ahead}件）。始まったら通知します。")
+
+
+async def show_job_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    paths = mljobs.default_paths()
+    status = mljobs.read_status(paths)
+    waiting = len(mljobs.pending_requests(paths))
+
+    if not status:
+        await update.message.reply_text(f"実行中の実験はありません。待機中: {waiting}件")
+        return
+
+    name = status.get("name", "")
+    experiments, _ = _experiments_or_error()
+    log_text = mljobs.tail(mljobs.log_path(paths, name), 200)
+    metrics = mljobs.latest_metrics(experiments[name], log_text) if name in experiments else {}
+    elapsed = mljobs.minutes_text(time.time() - status.get("started", time.time()))
+    last = system.redact(mljobs.tail(mljobs.log_path(paths, name), 5))
+    await update.message.reply_text(
+        f"🧪 実行中: {name}（{elapsed}）\n{mljobs.format_metrics(metrics)}\n待機中: {waiting}件\n\n最後のログ:\n{last[-1500:]}"
+    )
+
+
+async def stop_job(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    paths = mljobs.default_paths()
+    running = mljobs.read_status(paths)
+    removed = mljobs.request_cancel(paths)
+    lines = []
+
+    if running:
+        lines.append(f"実験 {running.get('name')} を止めています（止まったら通知します）。")
+    if removed:
+        lines.append(f"待機中の実験を{removed}件取り消しました。")
+
+    await update.message.reply_text("\n".join(lines) or "止められる実験はありません。")
+
+
 async def stop_staging(update: Update, context: ContextTypes.DEFAULT_TYPE):
     enqueue("stop_staging")
     await update.message.reply_text("stagingの停止を受け付けました。")
@@ -514,6 +600,10 @@ def build_application():
         ("dev", request_dev),
         ("dev_status", show_dev_status),
         ("dev_cancel", cancel_dev),
+        ("jobs", list_jobs),
+        ("job_run", run_job),
+        ("job_status", show_job_status),
+        ("job_stop", stop_job),
     ]:
         app.add_handler(CommandHandler(name, handler, filters=allowed))
 
