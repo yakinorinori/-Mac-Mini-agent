@@ -6,7 +6,7 @@
 ## 構成
 - `main.py` 本番Bot。受け付けた依頼を `jobs.py` のキューで1件ずつ処理する
 - `agent/` 計画（`planner.py`、振り分けは `routing.py`、学習ルールは `learned_rules.py`）と実行
-- `agent/loop.py` 実行ループ（hard と「じっくり」の依頼を1手ずつ進める。承認が必要な手で止まる）
+- `agent/loop.py` 実行ループ（hard と「じっくり」の依頼を1手ずつ進める。承認が必要な手で止まり、承認後に続きを進める）
 - `tools/` macOSの操作（AppleScriptなど）。外部コマンドは `agent/process.py` の `run_command` を使う
 - `store.py` SQLite（承認待ち、予約、実行ログ、学習ルール、設定）
 - `voice.py`、`speech.py` 音声メモの文字起こしと読み上げ（Mac内で処理）

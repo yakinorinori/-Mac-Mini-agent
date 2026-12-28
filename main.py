@@ -135,8 +135,11 @@ LOOP_STATUS = {
 }
 
 
-async def run_agent_loop(update: Update, plan, text):
-    """1手ずつ実行し、結果を見て次の手を決める。承認が必要な手はボタンでの確認へ回す。"""
+async def run_agent_loop(update: Update, plan, text, history=None):
+    """1手ずつ実行し、結果を見て次の手を決める。承認が必要な手はボタンでの確認へ回す。
+
+    history は承認の後に続ける時の、それまでの履歴。
+    """
 
     owner = update.effective_user.id
     message = update.message
@@ -144,9 +147,10 @@ async def run_agent_loop(update: Update, plan, text):
     active_loops[owner] = stop
     started = time.monotonic()
 
-    await message.reply_text(
-        f"🔁 1手ずつ結果を見ながら進めます（最大{agent_loop.MAX_STEPS}手）。/cancel で次の手の前に止まります。"
-    )
+    if history is None:
+        await message.reply_text(
+            f"🔁 1手ずつ結果を見ながら進めます（最大{agent_loop.MAX_STEPS}手）。/cancel で次の手の前に止まります。"
+        )
 
     async def on_step(index, step, value, error):
         await message.reply_text(f"🔁 {index}/{agent_loop.MAX_STEPS} {step.tool}" + (" ⚠️ エラー" if error else ""))
@@ -161,6 +165,7 @@ async def run_agent_loop(update: Update, plan, text):
             requires_approval=lambda step: plan_requires_approval(Plan(steps=[step]), tm.registry),
             on_step=on_step,
             cancelled=stop.is_set,
+            history=history,
         )
     finally:
         active_loops.pop(owner, None)
@@ -175,10 +180,17 @@ async def run_agent_loop(update: Update, plan, text):
         app_context.add(text, executed)
 
     if outcome.status == agent_loop.NEEDS_APPROVAL:
-        await message.reply_text(f"🔁 次の操作は確認が必要なため、ループを止めました（{len(executed.steps)}手実行済み）。")
+        await message.reply_text(
+            f"🔁 次の操作は確認が必要です（{len(outcome.history)}手実行済み）。"
+            "実行すると、結果を見て続きを進めます。"
+        )
         pending = Plan(
             steps=[outcome.pending], message=outcome.message or "実行しました。",
             route="loop:approval", model=plan.model,
+            loop_state={
+                "task": plan.task, "model": plan.model, "route": plan.route,
+                "history": agent_loop.history_to_state(outcome.history),
+            },
         )
         await request_approval(update, pending, text)
         return
@@ -684,8 +696,37 @@ async def _acknowledge(query):
         print("承認ボタンの更新エラー:", e)
 
 
+async def resume_agent_loop(message, pending, owner):
+    """実行ループから承認へ回した手を実行し、その結果を履歴に加えて続きを進める。"""
+
+    plan = pending.plan
+    state = plan.loop_state
+    history = agent_loop.history_from_state(state.get("history"))
+    step = plan.steps[0]
+
+    try:
+        results = await execute_and_record(plan, pending.text, message)
+        value = results[0][1] if results else None
+        await send_step_result(message, step, value)
+        history.append(agent_loop.Observation(step, value, agent_loop.observe(step, value)))
+    except Exception as e:
+        print("エラー:", type(e).__name__)
+        await message.reply_text(f"⚠️ 承認した操作でエラーが発生しました: {e}")
+        history.append(agent_loop.Observation(step, None, f"{type(e).__name__}: {str(e)[:200]}", error=True))
+
+    await message.reply_text("🔁 承認した操作の結果を見て、続きを進めます。")
+    loop_plan = Plan(steps=[], loop=True, task=state.get("task", ""), route=state.get("route", "loop:"),
+                     model=state.get("model", ""))
+    update = SimpleNamespace(message=message, effective_user=SimpleNamespace(id=owner))
+    await run_agent_loop(update, loop_plan, pending.text, history=history)
+
+
 async def _run_approved(message, pending, owner):
     try:
+        if pending.plan.loop_state and not pending.plan.delay:
+            await resume_agent_loop(message, pending, owner)
+            return
+
         await run_plan(message, pending.plan, pending.text, owner)
     except Exception as e:
         print("エラー:", type(e).__name__)
