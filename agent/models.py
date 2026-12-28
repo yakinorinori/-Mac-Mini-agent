@@ -29,6 +29,9 @@ class Plan:
     route: str = ""
     model: str = ""
     plan_seconds: float = 0.0
+    # 実行ループで進める依頼。steps は空で、task に依頼文が入る。Plannerだけが設定する
+    loop: bool = False
+    task: str = ""
 
     def describe(self) -> str:
         """ユーザーに提示する「使用するツールと操作フロー」のテキストを組み立てる。"""

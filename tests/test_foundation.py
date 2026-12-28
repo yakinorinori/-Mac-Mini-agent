@@ -1,4 +1,5 @@
 """環境設定とツールの入力制限の回帰テスト(OS操作はモックする)。"""
+import json
 import asyncio
 import inspect
 import os
@@ -138,20 +139,27 @@ def _reply(content):
     )
 
 
-def test_hard_request_falls_back_to_lower_local_model(monkeypatch):
+def test_hard_request_goes_to_loop_and_falls_back_to_lower_local_model(monkeypatch):
     def create(model, **kwargs):
         if model == config.MODEL_ROUTER["hard"]:
             raise _not_found()
-        return _reply(_VALID_PLAN)
+        step = json.loads(_VALID_PLAN)["steps"][0]
+        return _reply(json.dumps({"done": False, "step": step}))
 
     mock = MagicMock(side_effect=create)
-    plan = _planner(monkeypatch, "hard", mock).plan(Intent("予定を追加して"))
+    planner = _planner(monkeypatch, "hard", mock)
+    plan = planner.plan(Intent("予定を追加して"))
+
+    assert plan.loop and plan.steps == [] and plan.task == "予定を追加して"
+    assert mock.call_count == 0  # 計画の時点では1手目を決めない
+
+    decision = planner.decide_loop_step(plan.task, [], plan.model)
 
     assert [c.kwargs["model"] for c in mock.call_args_list] == [
         config.MODEL_ROUTER["hard"],
         config.MODEL_ROUTER["medium"],
     ]
-    assert plan.steps[0].tool == "calendar_add"
+    assert decision.step.tool == "calendar_add"
 
 
 def test_medium_request_tries_higher_then_lower_local_models(monkeypatch):
