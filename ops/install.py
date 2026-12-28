@@ -22,7 +22,7 @@ from ops.system import (
 PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 THROTTLE_SECONDS = 30
 REQUIRED_ENV_FILES = ("prod", "ops")
-AGENT_SERVICES = ("prod", "ops", "runner", "devloop")
+AGENT_SERVICES = ("prod", "ops", "runner", "devloop", "mljob")
 
 
 def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
@@ -34,6 +34,7 @@ def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
         "ops": ops_repo,
         "runner": ops_repo,
         "devloop": ops_repo,
+        "mljob": ops_repo,
     }[target]
     arguments = {
         "prod": ["main.py"],
@@ -41,8 +42,9 @@ def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
         "ops": ["-m", "ops.bot"],
         "runner": ["-m", "ops.runner"],
         "devloop": ["-m", "ops.devloop"],
+        "mljob": ["-m", "ops.mljobs"],
     }[target]
-    env_name = "ops" if target in ("runner", "devloop") else target
+    env_name = "ops" if target in ("runner", "devloop", "mljob") else target
     environment = {
         "AGENT_ENV_FILE": str(state / f"{env_name}.env"),
         "AGENT_STATE_DIR": str(state),
@@ -65,6 +67,8 @@ def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
         data["QueueDirectories"] = [str(state / "requests")]
     elif target == "devloop":
         data["QueueDirectories"] = [str(state / "dev-requests")]
+    elif target == "mljob":
+        data["QueueDirectories"] = [str(state / "ml-requests")]
     elif target == "staging":
         data["RunAtLoad"] = True
     else:
@@ -95,7 +99,7 @@ def _bootout(target: str):
 def _prepare_state(root: Path):
     state = root / "state"
 
-    for directory in (state, state / "logs", state / "heartbeat", state / "requests", state / "dev-requests"):
+    for directory in (state, state / "logs", state / "heartbeat", state / "requests", state / "dev-requests", state / "ml-requests"):
         directory.mkdir(parents=True, exist_ok=True)
         directory.chmod(0o700)
 

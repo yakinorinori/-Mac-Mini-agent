@@ -466,6 +466,7 @@ def test_every_command_requires_allowed_private_user(monkeypatch):
     assert names == {
         "start", "help", "status", "stats", "logs", "stop_prod", "start_prod", "restart",
         "deploy", "rollback", "deploy_staging", "stop_staging", "dev", "dev_status", "dev_cancel",
+        "jobs", "job_run", "job_status", "job_stop",
     }
 
     def update_for(user_id, chat_type):
@@ -570,10 +571,10 @@ def test_install_registers_services_and_keeps_staging_off(tmp_path, fake_run, mo
     assert install.install(repo, root) == 0
     commands = [c.args[0] for c in fake_run.call_args_list]
     bootstraps = [c for c in commands if c[:2] == ["launchctl", "bootstrap"]]
-    assert len(bootstraps) == 4
+    assert len(bootstraps) == 5
     agents = tmp_path / "home/Library/LaunchAgents"
     assert sorted(p.name for p in agents.iterdir()) == [
-        "com.agent.devloop.plist", "com.agent.ops.plist", "com.agent.prod.plist", "com.agent.runner.plist",
+        "com.agent.devloop.plist", "com.agent.mljob.plist", "com.agent.ops.plist", "com.agent.prod.plist", "com.agent.runner.plist",
     ]
     assert (root / "state" / "com.agent.staging.plist").is_file()
     assert (root / "state" / "requests").stat().st_mode & 0o077 == 0

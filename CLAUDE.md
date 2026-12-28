@@ -10,7 +10,7 @@
 - `tools/` macOSの操作（AppleScriptなど）。外部コマンドは `agent/process.py` の `run_command` を使う
 - `store.py` SQLite（承認待ち、予約、実行ログ、学習ルール、設定）
 - `voice.py`、`speech.py` 音声メモの文字起こしと読み上げ（Mac内で処理）
-- `ops/` 運用。Ops Bot（LLMなし）、デプロイのrunner、開発ループ `devloop.py`
+- `ops/` 運用。Ops Bot（LLMなし）、デプロイのrunner、開発ループ `devloop.py`、実験の実行 `mljobs.py`
 
 ## 守ること
 - テストは `python -m pytest -q`。変更には必ずテストを付け、全件成功させる
