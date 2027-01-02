@@ -32,7 +32,10 @@ _OBLIGATION = re.compile(r"(し|やら|[かさたなまらわがばぱ])(?:な�
 _DICTIONARY = {"し": "する", "やら": "やる", "か": "く", "さ": "す", "た": "つ", "な": "ぬ", "ま": "む",
                "ら": "る", "わ": "う", "が": "ぐ", "ば": "ぶ", "ぱ": "ぷ"}
 _SKIP = re.compile(r"メール|送信|@|＠|スクショ|スクリーンショット|検索|調べ|ググ|VS ?Code|開発モード")
-_LIST = re.compile(r"^(?:タスク|やること|todo|ToDo|TODO)(?:一覧|リスト)?(?:は|を)?(?:見せて|教えて|確認)?[?？。!！]*$")
+_LIST = re.compile(
+    r"^(?:今日の|今の|残りの|未完了の)?(?:タスク|やること|todo|ToDo|TODO)(?:の?一覧|リスト)?(?:は|を|って)?\s*"
+    r"(?:見せて|教えて|確認(?:して)?|出して|読んで|何(?:が)?(?:ある|残って(?:る|いる))?|ある|残って(?:る|いる))?(?:かな|の|っけ)?[?？。!！]*$"
+)
 _DONE = re.compile(r"^(?:(?P<num>\d{1,5})\s*番?(?:の?タスク)?|(?P<title>.{1,60}?))\s*(?:を|は)?\s*(?:終わった|終わりました|おわった|完了|済んだ|済み|やった|done)[!！。]*$")
 _NOW = re.compile(
     r"今(?:何|なに)(?:を|から)?(?:やる|する|すれば|やれば)|(?:何|なに)を?(?:すれば|やれば)(?:いい|良い)"
@@ -105,8 +108,10 @@ def _due_text(task, today):
 
 def format_task(task, today) -> str:
     parts = [f"{task['id']}. {task['title']}"]
+    scheduled = RT.db.get(f"task_event:{task['id']}") if RT.db else None
     details = [d for d in (_due_text(task, today), f"優先度{PRIORITY_LABEL[task['priority']]}",
-                           f"約{task['minutes']}分" if task["minutes"] else "") if d]
+                           f"約{task['minutes']}分" if task["minutes"] else "",
+                           f"📅{datetime.fromisoformat(scheduled):%m/%d %H:%M}" if scheduled else "") if d]
     return parts[0] + "（" + "、".join(details) + "）"
 
 
@@ -153,8 +158,12 @@ def free_until_next_event(now: datetime, events) -> int | None:
 
 # ── 処理 ───────────────────────────────────
 
-def _undo_markup(task_id):
-    return InlineKeyboardMarkup([[InlineKeyboardButton("↩️ 取り消す", callback_data=f"as:tasks:undo:{task_id}")]])
+def _added_markup(task_id, with_time=False):
+    buttons = [InlineKeyboardButton("↩️ 取り消す", callback_data=f"as:tasks:undo:{task_id}")]
+    if with_time:
+        # 期限があり、カレンダーが使える時は、その場で時間を確保できるようにする
+        buttons.append(InlineKeyboardButton("📅 時間を確保", callback_data=f"as:timeblock:task:{task_id}"))
+    return InlineKeyboardMarkup([buttons])
 
 
 async def _suggest(message, match, now):
@@ -241,7 +250,7 @@ async def handle(message, text) -> bool:
         if parsed["minutes"]:
             details.append(f"目安 約{parsed['minutes']}分")
         lines.append("／".join(details))
-        await message.reply_text("\n".join(lines), reply_markup=_undo_markup(task_id))
+        await message.reply_text("\n".join(lines), reply_markup=_added_markup(task_id, bool(parsed["due"]) and helper_available()))
         return True
 
     return False

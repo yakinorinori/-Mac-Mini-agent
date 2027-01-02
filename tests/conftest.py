@@ -27,7 +27,7 @@ def fresh_assistant(tmp_path_factory, monkeypatch):
     from assistant.db import Database
     from assistant.runtime import RT
 
-    for name in ("db", "bot", "planner", "helper", "owner", "allowed", "clock"):
+    for name in ("db", "bot", "planner", "helper", "calendar", "owner", "allowed", "clock"):
         monkeypatch.setattr(RT, name, getattr(RT, name))
     RT.db = Database(tmp_path_factory.mktemp("assistant") / "assistant.db")
     RT.bot = None

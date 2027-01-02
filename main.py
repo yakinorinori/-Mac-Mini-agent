@@ -503,6 +503,10 @@ async def handle_text(update: Update, text: str, from_voice=False):
         await update.message.reply_text("VS Codeのチャット欄に入力しました。")
         return
 
+    if from_voice:
+        # 音声メモとAlexaの言い回し（言いよどみ、漢数字、「〜してください」）を文字の依頼の形にそろえる
+        text = assistant.normalize_spoken(text)
+
     await update.message.reply_text("⏳ 処理中です。")
 
     # ── アシスタント（タスク、情報収集など）。処理しなければ次へ ──
@@ -694,7 +698,8 @@ SECRETARY_UNAVAILABLE = (
 
 def setup_assistant():
     assistant.setup(state_dir(), planner=agent.planner, helper=sec_helper,
-                    owner=lambda: primary_user(), allowed=ALLOWED_TELEGRAM_USER_IDS)
+                    owner=lambda: primary_user(), allowed=ALLOWED_TELEGRAM_USER_IDS,
+                    calendar=lambda: store.get_setting("secretary_calendar"))
 
 
 def local_tz():

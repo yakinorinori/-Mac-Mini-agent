@@ -5,6 +5,7 @@ main.py とのつなぎ目はこのファイルだけ:
 - handle(message, text): 依頼文。処理したら True（main.py の通常の処理より先に試す）
 - register_handlers(app, user_filter): コマンドとボタン
 - scheduler_loop(bot): 定期実行（本番だけ）
+- normalize_spoken(text): 音声メモとAlexaの依頼文の言い回しをそろえる
 機能を足す時は assistant/features/ にファイルを作り、features/__init__.py の一覧に加える。
 """
 import asyncio
@@ -17,13 +18,14 @@ from telegram.ext import CallbackQueryHandler, CommandHandler
 from assistant.db import Database
 from assistant.features import FEATURES
 from assistant.runtime import RT
+from assistant.spoken import normalize as normalize_spoken  # noqa: F401（main.py から使う）
 
 POLL_SECONDS = 30
 JOB_WINDOW_MINUTES = 30
 _TIME = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
-def setup(state_directory, planner=None, helper=None, owner=None, allowed=frozenset()):
+def setup(state_directory, planner=None, helper=None, owner=None, allowed=frozenset(), calendar=None):
     directory = Path(state_directory) if state_directory else Path.home() / "agent" / "state"
     RT.db = Database(directory / "assistant.db")
     RT.planner = planner
@@ -31,6 +33,8 @@ def setup(state_directory, planner=None, helper=None, owner=None, allowed=frozen
     RT.allowed = frozenset(allowed)
     if owner is not None:
         RT.owner = owner
+    if calendar is not None:
+        RT.calendar = calendar
 
 
 async def handle(message, text) -> bool:
