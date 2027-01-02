@@ -23,6 +23,8 @@ PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 THROTTLE_SECONDS = 30
 REQUIRED_ENV_FILES = ("prod", "ops")
 AGENT_SERVICES = ("prod", "ops", "runner", "devloop")
+# 任意のサービス。--only で個別に登録する（Alexaは共有の秘密を作ってから）
+OPTIONAL_SERVICES = ("alexa",)
 
 
 def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
@@ -34,6 +36,7 @@ def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
         "ops": ops_repo,
         "runner": ops_repo,
         "devloop": ops_repo,
+        "alexa": ops_repo,
     }[target]
     arguments = {
         "prod": ["main.py"],
@@ -41,6 +44,7 @@ def render_plist(target: str, ops_repo: Path, root: Path) -> bytes:
         "ops": ["-m", "ops.bot"],
         "runner": ["-m", "ops.runner"],
         "devloop": ["-m", "ops.devloop"],
+        "alexa": ["-m", "ops.alexa_gateway"],
     }[target]
     env_name = "ops" if target in ("runner", "devloop") else target
     environment = {
@@ -95,7 +99,7 @@ def _bootout(target: str):
 def _prepare_state(root: Path):
     state = root / "state"
 
-    for directory in (state, state / "logs", state / "heartbeat", state / "requests", state / "dev-requests"):
+    for directory in (state, state / "logs", state / "heartbeat", state / "requests", state / "dev-requests", state / "alexa-requests"):
         directory.mkdir(parents=True, exist_ok=True)
         directory.chmod(0o700)
 
@@ -159,7 +163,7 @@ def main(argv=None) -> int:
     parser.add_argument("--uninstall", action="store_true")
     parser.add_argument("--ref", default="main", help="最初に本番へ置くブランチ")
     parser.add_argument("--root", type=Path, default=Path.home() / "agent")
-    parser.add_argument("--only", choices=AGENT_SERVICES, help="このサービスだけ登録し直す（他は止めない）")
+    parser.add_argument("--only", choices=AGENT_SERVICES + OPTIONAL_SERVICES, help="このサービスだけ登録し直す（他は止めない）")
     args = parser.parse_args(argv)
 
     if args.uninstall:

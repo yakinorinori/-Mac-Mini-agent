@@ -234,7 +234,7 @@ async def show_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target = context.args[0] if len(context.args) == 1 else None
 
     if target not in system.LABELS:
-        await update.message.reply_text("使い方: /logs prod|staging|ops|runner|remote-control|devloop")
+        await update.message.reply_text("使い方: /logs prod|staging|ops|runner|remote-control|devloop|alexa")
         return
 
     text = await asyncio.to_thread(system.tail_log, target)

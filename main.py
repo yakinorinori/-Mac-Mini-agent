@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import tempfile
 import threading
@@ -53,6 +54,11 @@ LABEL_LENGTH = 30
 
 # 停止中にこれより長く実行時刻を過ぎた予約は、古すぎるので実行しない
 LATE_LIMIT_SECONDS = 60 * 60
+
+# Alexaからの依頼（ops/alexa_gateway.py がキューへ置く）
+ALEXA_POLL_SECONDS = 3
+ALEXA_MAX_AGE_SECONDS = 300  # Botが止まっていた間の古い依頼は実行しない
+ALEXA_MAX_TEXT_LENGTH = 300
 
 # 音声メモの上限。長い録音は文字起こしに時間がかかり、他の依頼を待たせるため
 MAX_VOICE_SECONDS = 120
@@ -742,6 +748,74 @@ async def heartbeat_loop(directory, name):
         await asyncio.sleep(INTERVAL_SECONDS)
 
 
+def alexa_owner():
+    """Alexaの依頼の結果を送る相手。許可IDが1人ならその人、複数なら ALEXA_TELEGRAM_USER_ID。"""
+
+    configured = os.getenv("ALEXA_TELEGRAM_USER_ID", "").strip()
+
+    if configured:
+        owner = int(configured) if configured.isdigit() else None
+        return owner if owner in ALLOWED_TELEGRAM_USER_IDS else None
+
+    return next(iter(ALLOWED_TELEGRAM_USER_IDS)) if len(ALLOWED_TELEGRAM_USER_IDS) == 1 else None
+
+
+async def process_alexa_inbox(bot, directory, now=None):
+    """キューのAlexaの依頼を取り出し、持ち主が送った依頼として処理する。"""
+
+    queue = Path(directory) / "alexa-requests"
+
+    if not queue.is_dir():
+        return
+
+    owner = alexa_owner()
+
+    if owner is None:
+        print("[Alexa] 送信先が決まらないため処理しません（ALEXA_TELEGRAM_USER_ID を設定してください）")
+        return
+
+    now = time.time() if now is None else now
+
+    for path in sorted(queue.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        finally:
+            path.unlink(missing_ok=True)
+
+        text = data.get("text") if isinstance(data, dict) else None
+        received = data.get("received") if isinstance(data, dict) else None
+
+        if not (isinstance(text, str) and 0 < len(text.strip()) <= ALEXA_MAX_TEXT_LENGTH
+                and isinstance(received, (int, float))):
+            print("[Alexa] 形式が不正な依頼を破棄しました")
+            continue
+
+        message = ChatReplier(bot, owner)
+
+        if now - received > ALEXA_MAX_AGE_SECONDS:
+            minutes = int((now - received) // 60)
+            await message.reply_text(f"🗣 Alexaからの{minutes}分前の依頼は、時間がたったため実行しませんでした: 「{text}」")
+            continue
+
+        print(f"[Alexa] 受信: {len(text)}文字")
+        await message.reply_text(f"🗣 Alexaから: 「{text}」")
+        update = SimpleNamespace(message=message, effective_user=SimpleNamespace(id=owner))
+        # 音声と同じく、開発モードの操作の語（送信など）は受け付けない
+        jobs.submit("Alexaの依頼", lambda u=update, t=text.strip(): process_text(u, t, from_voice=True), owner)
+
+
+async def alexa_inbox_loop(bot, directory):
+    while True:
+        try:
+            await process_alexa_inbox(bot, directory)
+        except Exception as e:
+            print("[Alexa] 取り出しエラー:", type(e).__name__)
+
+        await asyncio.sleep(ALEXA_POLL_SECONDS)
+
+
 async def _on_start(app):
     directory = state_dir()
 
@@ -749,13 +823,18 @@ async def _on_start(app):
         name = os.getenv("AGENT_NAME", "prod")
         app.bot_data["heartbeat"] = asyncio.create_task(heartbeat_loop(directory, name))
 
+        # stagingが本番の依頼を横取りしないよう、本番だけが取り出す
+        if name == "prod":
+            app.bot_data["alexa"] = asyncio.create_task(alexa_inbox_loop(app.bot, directory))
+
     await restore_scheduled(app.bot)
 
 
 async def _on_stop(app):
-    task = app.bot_data.get("heartbeat")
-    if task:
-        task.cancel()
+    for key in ("heartbeat", "alexa"):
+        task = app.bot_data.get(key)
+        if task:
+            task.cancel()
 
     jobs.close()
 
