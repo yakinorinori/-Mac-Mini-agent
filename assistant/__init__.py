@@ -8,6 +8,7 @@ main.py とのつなぎ目はこのファイルだけ:
 - normalize_spoken(text): 音声メモとAlexaの依頼文の言い回しをそろえる
 - understand(message, text): ルールで読めなかった音声の依頼を、ローカルLLMで言い換えてもう一度試す
 - voice_choice(message, text): 音声でボタンを選ぶ（「1つ目で」「取り消して」）。forget_choices(): 新しい依頼の前に忘れる
+- schedule_departure(...): AI秘書が移動つきの予定を登録した時、出発のお知らせを予約する
 機能を足す時は assistant/features/ にファイルを作り、features/__init__.py の一覧に加える。
 """
 import asyncio
@@ -317,6 +318,16 @@ async def on_callback(update, context):
 
 NO_CHOICE = "🔘 音声で選べる候補がありません（10分たったか、別の依頼の後です）。ボタンで選んでください。"
 LOCKED = "🔒 「{label}」はカレンダー登録など承認が必要な操作なので、ボタンで押してください。"
+
+
+def schedule_departure(title, start, option: dict, location=None) -> bool:
+    """出発の50分前と出発の時刻のお知らせを予約する。/depart off の時は予約せず False。"""
+
+    from assistant.features import departure
+    if not departure.enabled():
+        return False
+    departure.schedule(title, start, option, location)
+    return True
 
 
 def forget_choices():
