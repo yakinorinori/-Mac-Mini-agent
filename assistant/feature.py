@@ -27,4 +27,8 @@ class Feature:
     tick: Optional[Callable[..., Awaitable[None]]] = None
     # 朝のブリーフィング（/brief と「今日の予定」）に添える文章。async (day) -> str | None
     briefing: Optional[Callable[..., Awaitable[Optional[str]]]] = None
+    # 写真（レシートなど）。async (message, path) -> bool
+    handle_photo: Optional[Callable[..., Awaitable[bool]]] = None
+    # ボタンを押した後もボタンを残す（チェックリストのように、同じメッセージを書き換える機能）
+    keep_markup: bool = False
     help: str = ""

@@ -64,6 +64,22 @@ async def briefing_sections(day) -> list[str]:
     return sections
 
 
+async def handle_photo(message, path) -> bool:
+    """写真を処理できる機能に順に渡す。処理したら True。"""
+
+    for feature in FEATURES:
+        if feature.handle_photo is None:
+            continue
+        try:
+            if await feature.handle_photo(message, path):
+                return True
+        except Exception as e:
+            print(f"[Assistant] {feature.name} 写真のエラー:", type(e).__name__)
+            await message.reply_text(f"⚠️ 写真の処理でエラーが発生しました: {type(e).__name__}")
+            return True
+    return False
+
+
 # ── 定期実行 ────────────────────────────────
 
 def all_jobs():
@@ -175,10 +191,11 @@ async def on_callback(update, context):
     if feature is None:
         return
 
-    try:
-        await query.edit_message_reply_markup(reply_markup=None)
-    except Exception:
-        pass
+    if not feature.keep_markup:
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
 
     try:
         await feature.on_callback(query, payload)

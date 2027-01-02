@@ -92,6 +92,12 @@ def build_message_filter(allowed_user_ids):
     return build_user_filter(allowed_user_ids) & filters.TEXT & ~filters.COMMAND
 
 
+def build_photo_filter(allowed_user_ids):
+    """写真（レシートなど）を受け付けるフィルタを作る。"""
+
+    return build_user_filter(allowed_user_ids) & filters.PHOTO
+
+
 def build_voice_filter(allowed_user_ids):
     """音声メモを受け付けるフィルタを作る。"""
 
@@ -611,6 +617,26 @@ async def process_voice(update: Update):
     await reply_with_speech(update.message, recorder.spoken)
 
 
+async def process_photo(update: Update):
+    """写真を一時フォルダに保存してアシスタントへ渡し、終わったら消す。"""
+
+    with tempfile.TemporaryDirectory(prefix="agent-photo-") as directory:
+        path = Path(directory) / "photo.jpg"
+        file = await update.message.photo[-1].get_file()
+        await file.download_to_drive(path)
+        handled = await assistant.handle_photo(update.message, path)
+
+    if not handled:
+        await update.message.reply_text("📷 写真は、今のところレシートの読み取りだけに対応しています。")
+
+
+async def receive_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    print("受信: 写真")
+    ahead = jobs.submit("写真", lambda: process_photo(update), update.effective_user.id)
+    if ahead:
+        await update.message.reply_text(f"📥 受け付けました（前に{ahead}件）。")
+
+
 async def receive_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """音声メモをキューへ入れる。文字起こしもLLMと同じく1件ずつ実行する。"""
 
@@ -1126,6 +1152,9 @@ def build_application():
     )
     app.add_handler(
         MessageHandler(build_voice_filter(ALLOWED_TELEGRAM_USER_IDS), receive_voice)
+    )
+    app.add_handler(
+        MessageHandler(build_photo_filter(ALLOWED_TELEGRAM_USER_IDS), receive_photo)
     )
     app.add_handler(
         CommandHandler("cancel", cancel, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS))
