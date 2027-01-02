@@ -877,6 +877,9 @@ async def on_secretary_decision(update: Update, context: ContextTypes.DEFAULT_TY
     if option is not None:
         lines.append(f"{sec.MODE_LABELS[option.mode]}: {option.depart:%H:%M}に家を出る")
         lines.append(f"⏰ アラーム {option.alarm:%H:%M}（出発の{sec.ALARM_BEFORE_DEPARTURE}分前）")
+        # iPhoneのアラームに気づかなかった時のために、Telegramでも知らせる（/depart で切り替え）
+        if assistant.schedule_departure(appointment.title, arguments["start"], option.to_dict(), appointment.location):
+            lines.append("🚶 出発の50分前と出発の時刻に、Telegramでも知らせます（/depart off で停止）。")
     elif appointment.kind == sec.TASK:
         lines.append(f"⏰ 当日{sec.TASK_ALARM_TIME:%H:%M}に通知します。")
     else:
