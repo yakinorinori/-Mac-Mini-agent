@@ -17,7 +17,7 @@ from datetime import date, datetime, time, timedelta
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from assistant import mail, weather
+from assistant import llm, mail, weather
 from assistant.dates import DIGITS, day_label, parse_due
 from assistant.feature import DailyJob, Feature
 from assistant.features import tasks as task_feature
@@ -94,6 +94,30 @@ async def briefing(day):
 
 # ── 振り返り ─────────────────────────────────
 
+COMMENT_SETTING = "review_comment"
+COMMENT_MAX = 80
+
+
+def review_comment(period: str, done, overdue, added: int = 0, upcoming: int = 0):
+    """振り返りの最後に添える一言（ローカルLLM）。使えない時や /reviewcomment off の時は None。"""
+
+    if RT.db.get(COMMENT_SETTING, "on") == "off":
+        return None
+    facts = (
+        f"期間: {period}\n完了したタスク（{len(done)}件）: " + ("、".join(t["title"] for t in done[:10]) or "なし")
+        + f"\n期限切れの未完了: {len(overdue)}件\n追加したタスク: {added}件\nこの先の予定: {upcoming}件"
+    )
+    try:
+        text = llm.ask_text(
+            "あなたは個人の秘書です。次の振り返りを読んで、ねぎらいと次へのひとことを日本語1文（60文字以内）で書いてください。"
+            "書かれていない事実は作らず、説教や箇条書きにしないでください。\n\n" + facts,
+            temperature=0.5,
+        )
+    except llm.LLMError:
+        return None
+    line = next((row.strip(" 「」・-") for row in text.splitlines() if row.strip()), "")
+    return f"💬 {line[:COMMENT_MAX]}" if line else None
+
 def _day_bounds(day):
     start = datetime.combine(day, time(0), tzinfo=RT.tz).timestamp()
     return start, start + 86400
@@ -124,6 +148,9 @@ async def daily_review_text():
     if events is not None:
         lines += [_event_line(e) for e in events] or ["・予定なし"]
     lines += [f"・期限: {t['title']}" for t in due_tomorrow]
+    comment = await asyncio.to_thread(review_comment, "今日", done, overdue, len(added), len(events or []) + len(due_tomorrow))
+    if comment:
+        lines.append(f"\n{comment}")
     return "\n".join(lines), overdue
 
 
@@ -153,6 +180,9 @@ async def weekly_review_text():
     lines += [f"・期限: {task_feature.format_task(t, today)}" for t in next_week]
     if no_due:
         lines.append(f"\n💡 期限のないタスクが{len(no_due)}件あります。来週やるものには期限を付けましょう。")
+    comment = await asyncio.to_thread(review_comment, "今週", done, overdue, 0, len(events or []) + len(next_week))
+    if comment:
+        lines.append(f"\n{comment}")
     return "\n".join(lines), overdue
 
 
@@ -233,6 +263,16 @@ async def cmd_weather(update, context):
     await update.message.reply_text(f"🌤 天気の地点を「{place['name']}」にしました。")
 
 
+async def cmd_reviewcomment(update, context):
+    """/reviewcomment on|off。振り返りにローカルLLMの一言を添えるか。"""
+
+    value = (context.args[0].lower() if context and context.args else "")
+    if value in ("on", "off"):
+        RT.db.set(COMMENT_SETTING, value)
+    state = "オフ" if RT.db.get(COMMENT_SETTING, "on") == "off" else "オン"
+    await update.message.reply_text(f"💬 振り返りの一言（Mac内のLLM）: {state}（/reviewcomment on|off）")
+
+
 async def cmd_mailbrief(update, context):
     value = (context.args[0].lower() if context and context.args else "")
     if value in ("on", "off"):
@@ -250,7 +290,7 @@ FEATURE = Feature(
     name="briefing",
     handle=handle,
     on_callback=on_callback,
-    commands={"weather": cmd_weather, "mailbrief": cmd_mailbrief},
+    commands={"weather": cmd_weather, "mailbrief": cmd_mailbrief, "reviewcomment": cmd_reviewcomment},
     jobs=[
         DailyJob("daily_review", "daily_review_time", "21:00", daily_review),
         DailyJob("weekly_review", "weekly_review_time", "20:00", weekly_review, weekday=6),

@@ -3,7 +3,8 @@
 - /topic add キーワード（arXiv、Hacker News、GitHubを巡回）、/topic list、/topic del 番号
 - /feed add URL（RSS/Atom。登録キーワードを含む記事だけ）、/feed list、/feed del 番号
 - 毎日12:00（/times news_digest で変更）に新しいものだけを届ける。「ニュース」「ダイジェスト」で今すぐ
-- 各記事の [📌 保存] ボタンでメモ（~/agent/notes）に保存
+- 各記事の [📌 保存] ボタンでメモ（~/agent/notes）に保存。[🙅 興味なし] で似た記事を後回しに
+- 保存した記事・興味なしの記事のタイトルの言葉を覚え、好みに近い記事を先に届ける（⭐ 印）。/newslikes で確認・リセット
 要約はローカルLLM。送る先は各サービスの検索（キーワードだけ）。
 """
 import asyncio
@@ -20,6 +21,7 @@ from assistant.runtime import RT, notify
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS topics (id INTEGER PRIMARY KEY AUTOINCREMENT, keyword TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS feeds (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS news_likes (word TEXT PRIMARY KEY, weight REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS news_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     item_key TEXT NOT NULL UNIQUE,
@@ -35,8 +37,39 @@ KEEP_DAYS = 60
 _NOW_WORDS = re.compile(r"^(?:ニュース|ダイジェスト|論文|新着)(?:を?(?:見せて|教えて|ちょうだい|まとめて))?[。!！?？]*$")
 
 
+MAX_LIKE_WORDS = 300
+_EN_WORD = re.compile(r"[A-Za-z][A-Za-z0-9+#.\-]{2,}")
+_JA_WORD = re.compile(r"[ァ-ヴー]{3,}|[一-龠々]{2,}")
+_STOP = {"the", "and", "for", "with", "from", "into", "using", "via", "new", "how", "what", "why", "your", "you",
+         "are", "its", "this", "that", "show", "ask", "towards", "based", "paper", "github", "com", "www"}
+
+
 def ensure():
     RT.db.ensure(SCHEMA)
+
+
+# ── 好み（保存・興味なしから覚える） ───────────────────────
+
+def words(title: str) -> set[str]:
+    english = {w.lower().strip(".-") for w in _EN_WORD.findall(title)}
+    return {w for w in english if len(w) >= 3 and w not in _STOP} | set(_JA_WORD.findall(title))
+
+
+def learn(item, delta: float):
+    """記事のタイトルの言葉の重みを増やす（保存 +1、興味なし -1）。"""
+
+    ensure()
+    for word in words(item["title"]):
+        RT.db.execute("INSERT INTO news_likes (word, weight) VALUES (?, ?) "
+                      "ON CONFLICT(word) DO UPDATE SET weight = weight + excluded.weight", (word, delta))
+    # 多くなりすぎたら、重みの小さい（0に近い）言葉から消す
+    RT.db.execute("DELETE FROM news_likes WHERE word NOT IN "
+                  "(SELECT word FROM news_likes ORDER BY ABS(weight) DESC LIMIT ?)", (MAX_LIKE_WORDS,))
+
+
+def score(item, likes=None) -> float:
+    likes = likes if likes is not None else {r["word"]: r["weight"] for r in RT.db.rows("SELECT * FROM news_likes")}
+    return sum(likes.get(word, 0) for word in words(item["title"]))
 
 
 def topics():
@@ -93,9 +126,11 @@ def collect(fetchers=None):
             continue
         seen.add(item["id"])
         fresh.append((keyword, item))
-        if len(fresh) >= MAX_ITEMS:
-            break
-    return fresh, sorted(set(errors))
+
+    # 好みに近いものを先に（同じ点数なら集めた順のまま）。興味なしに近いものは後ろへ
+    likes = {r["word"]: r["weight"] for r in RT.db.rows("SELECT * FROM news_likes")}
+    fresh.sort(key=lambda pair: -score(pair[1], likes))
+    return fresh[:MAX_ITEMS], sorted(set(errors))
 
 
 def record(item, summary) -> int:
@@ -123,11 +158,14 @@ async def digest(send):
 
     await send(f"📰 新着 {len(fresh)}件（キーワード: {'、'.join(t['keyword'] for t in topics())}）", None)
 
+    likes = {r["word"]: r["weight"] for r in RT.db.rows("SELECT * FROM news_likes")}
     for keyword, item in fresh:
         summary = await asyncio.to_thread(summarize_item, item)
         item_id = record(item, summary)
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton("📌 保存", callback_data=f"as:news:save:{item_id}")]])
-        await send(f"【{item['source']}｜{keyword}】{item['title']}\n{summary}\n{item['url']}", markup)
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("📌 保存", callback_data=f"as:news:save:{item_id}"),
+                                        InlineKeyboardButton("🙅 興味なし", callback_data=f"as:news:skip:{item_id}")]])
+        star = "⭐ " if score(item, likes) > 0 else ""
+        await send(f"{star}【{item['source']}｜{keyword}】{item['title']}\n{summary}\n{item['url']}", markup)
 
     if errors:
         await send("（取得できなかった所: " + "、".join(errors) + "）", None)
@@ -149,14 +187,19 @@ async def handle(message, text) -> bool:
 
 async def on_callback(query, payload):
     action, _, value = payload.partition(":")
-    if action != "save" or not value.isdigit():
+    if action not in ("save", "skip") or not value.isdigit():
         return
     ensure()
     rows = RT.db.rows("SELECT * FROM news_items WHERE id = ?", (int(value),))
     if not rows:
-        await query.message.reply_text("この記事は保存できません（古くなって消えています）。")
+        await query.message.reply_text("この記事は古くなって消えています。")
         return
     item = json.loads(rows[0]["data"])
+    if action == "skip":
+        learn(item, -1)
+        await query.message.reply_text("🙅 覚えました。似た記事は後回しにします。")
+        return
+    learn(item, 1)
     summary = [line.lstrip("・ ").strip() for line in (rows[0]["summary"] or "").splitlines() if line.strip()][:3]
     result = {"title": item["title"][:100], "summary": summary or [item["text"][:100]], "tags": [item["source"]]}
     saved = await asyncio.to_thread(notes.save, result, item["text"], item["url"])
@@ -185,6 +228,27 @@ def _manage(table, column, label, args, validate=None):
     return f"{label}の一覧:\n" + "\n".join(f"{i}. {r[column]}" for i, r in enumerate(rows, 1))
 
 
+async def cmd_newslikes(update, context):
+    """/newslikes で覚えた好みを表示、/newslikes reset で忘れる。"""
+
+    ensure()
+    if context and context.args and context.args[0].lower() == "reset":
+        RT.db.execute("DELETE FROM news_likes")
+        await update.message.reply_text("📰 ニュースの好みを忘れました。")
+        return
+    liked = RT.db.rows("SELECT * FROM news_likes WHERE weight > 0 ORDER BY weight DESC LIMIT 10")
+    disliked = RT.db.rows("SELECT * FROM news_likes WHERE weight < 0 ORDER BY weight LIMIT 5")
+    if not liked and not disliked:
+        await update.message.reply_text("📰 まだ好みを覚えていません。記事の [📌 保存] [🙅 興味なし] で覚えます。")
+        return
+    lines = ["📰 覚えた好み（/newslikes reset で忘れる）"]
+    if liked:
+        lines.append("⭐ 優先: " + "、".join(r["word"] for r in liked))
+    if disliked:
+        lines.append("🙅 後回し: " + "、".join(r["word"] for r in disliked))
+    await update.message.reply_text("\n".join(lines))
+
+
 async def cmd_topic(update, context):
     args = list(context.args or []) if context else []
     text = _manage("topics", "keyword", "キーワード", args)
@@ -205,8 +269,8 @@ FEATURE = Feature(
     name="news",
     handle=handle,
     on_callback=on_callback,
-    commands={"topic": cmd_topic, "feed": cmd_feed},
+    commands={"topic": cmd_topic, "feed": cmd_feed, "newslikes": cmd_newslikes},
     jobs=[DailyJob("news_digest", "news_digest_time", "12:00", daily_digest)],
-    voice_actions=("save",),
+    voice_actions=("save", "skip"),
     help="ニュース: /topic add キーワード で arXiv・Hacker News・GitHub を巡回、毎日12時に3行要約。「ニュース」で今すぐ",
 )
