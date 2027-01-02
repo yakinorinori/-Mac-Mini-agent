@@ -11,6 +11,7 @@
 - `store.py` SQLite（承認待ち、予約、実行ログ、学習ルール、設定）
 - `voice.py`、`speech.py` 音声メモの文字起こしと読み上げ（Mac内で処理）
 - `secretary/` AI秘書（予定の読み取り、用事の種類、電車と車の経路、1日の予定）。macOSのカレンダーと地図は `macos/agent_helper.swift`（EventKit、MapKit）を `secretary/helper.py` から呼ぶ
+- `assistant/` アシスタント機能（タスク、ブリーフィング、情報収集など）。`features/` に1機能1ファイル。データは `state/assistant.db`。main.py とのつなぎ目は `assistant/__init__.py` だけ
 - `ops/` 運用。Ops Bot（LLMなし）、デプロイのrunner、開発ループ `devloop.py`
 
 ## 守ること

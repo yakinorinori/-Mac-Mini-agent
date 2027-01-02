@@ -19,3 +19,17 @@ def fresh_store(monkeypatch):
     monkeypatch.setattr(main, "store", fresh)
     monkeypatch.setattr(main, "approvals", StoredApprovals(fresh))
     return fresh
+
+
+@pytest.fixture(autouse=True)
+def fresh_assistant(tmp_path_factory, monkeypatch):
+    """テストごとに空のアシスタント用データベースを使い、送信先や時計を初期状態に戻す。"""
+    from assistant.db import Database
+    from assistant.runtime import RT
+
+    for name in ("db", "bot", "planner", "helper", "owner", "allowed", "clock"):
+        monkeypatch.setattr(RT, name, getattr(RT, name))
+    RT.db = Database(tmp_path_factory.mktemp("assistant") / "assistant.db")
+    RT.bot = None
+    RT.helper = None
+    return RT

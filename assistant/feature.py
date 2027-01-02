@@ -1,0 +1,28 @@
+"""機能の型。各機能は Feature を1つ作り、features/__init__.py の一覧に加える。"""
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable, Optional
+
+
+@dataclass
+class DailyJob:
+    """毎日決まった時刻に1回だけ動く処理。時刻は設定（kv）で変えられる。"""
+    name: str
+    setting: str                      # 時刻を入れる kv のキー。値がなければ default、"off" なら動かない
+    default: Optional[str]            # "HH:MM"。None なら設定するまで動かない
+    run: Callable[[], Awaitable[None]]
+    weekday: Optional[int] = None     # 0=月曜 … 6=日曜。None なら毎日
+
+
+@dataclass
+class Feature:
+    name: str
+    # 依頼文を処理したら True。message.reply_text で返信する
+    handle: Optional[Callable[..., Awaitable[bool]]] = None
+    # ボタン（callback_data "as:<name>:<payload>"）
+    on_callback: Optional[Callable[..., Awaitable[None]]] = None
+    # Telegramのコマンド名 → async (update, context)
+    commands: dict = field(default_factory=dict)
+    jobs: list = field(default_factory=list)
+    # 毎分呼ばれる処理（会議前のお知らせなど）。async (now)
+    tick: Optional[Callable[..., Awaitable[None]]] = None
+    help: str = ""
