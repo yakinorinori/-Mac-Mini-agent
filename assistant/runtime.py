@@ -38,6 +38,9 @@ async def notify(text: str, reply_markup=None):
         return False
 
     await RT.bot.send_message(chat_id=owner, text=text, reply_markup=reply_markup)
+    if reply_markup is not None:
+        from assistant import choices  # 循環importを避けるためここで読む
+        choices.remember(reply_markup)  # 定期の通知のボタン（「✅ やった」など）も音声で選べるように
     return True
 
 

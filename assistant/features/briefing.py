@@ -256,6 +256,7 @@ FEATURE = Feature(
         DailyJob("weekly_review", "weekly_review_time", "20:00", weekly_review, weekday=6),
     ],
     briefing=briefing,
+    voice_actions=("postpone",),
     help="ブリーフィング: /brief の朝の通知に天気（/weather 地名）、未読メール（/mailbrief on）、タスクを追加。"
          "毎晩21時と日曜20時に振り返り",
 )

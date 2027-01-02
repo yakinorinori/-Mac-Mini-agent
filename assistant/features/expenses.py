@@ -297,5 +297,6 @@ FEATURE = Feature(
     on_callback=on_callback,
     commands={"expenses": cmd_expenses},
     jobs=[DailyJob("monthly_expenses", "monthly_expenses_time", "09:00", monthly_summary)],
+    voice_actions=("undo", "receipt", "cancel"),
     help="支出: 「ランチ 950円」で記録、レシートの写真も可。「今月の支出」で集計、/expenses csv で書き出し",
 )
