@@ -319,6 +319,9 @@ class Store:
             (key, str(value)),
         )
 
+    def delete_setting(self, key):
+        self._execute("DELETE FROM settings WHERE key = ?", (key,))
+
     def recent_runs(self, limit=20) -> list[dict]:
         rows = self._execute(
             "SELECT time, tools, status, seconds, route, model, plan_seconds, text, rule_key"
