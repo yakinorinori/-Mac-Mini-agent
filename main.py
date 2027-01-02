@@ -21,7 +21,7 @@ from telegram.ext import (
 )
 
 from approvals import DEFAULT_TTL_SECONDS
-from config import ALLOWED_TELEGRAM_USER_IDS, TOKEN
+from config import ALLOWED_TELEGRAM_USER_IDS, MODEL_ROUTER, TOKEN
 from agent import loop as agent_loop
 from agent.agent import Agent
 from agent.models import Plan, Step
@@ -37,6 +37,7 @@ from jobs import JobQueue
 from scheduler import Scheduler
 from store import StoredApprovals, loggable_text, open_store
 import assistant
+import doctor
 import speech
 import voice
 from tools.vscode.send_chat import open_dev_mode, type_into_vscode_chat, submit_vscode_chat
@@ -680,6 +681,16 @@ async def receive_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def run_doctor(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/doctor: 機能に必要なもの（agent-helper、カレンダーの許可、Ollama、音声、設定）がそろっているか確かめる。"""
+
+    await update.message.reply_text("🩺 確認しています（カレンダーとOllamaに問い合わせるので少しかかります）。")
+    report = await asyncio.to_thread(
+        doctor.run, sec_helper, agent.planner, MODEL_ROUTER, voice, speech, store, assistant.RT.db, local_tz()
+    )
+    await update.message.reply_text(report)
+
+
 async def toggle_voice_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/voice で切り替え、/voice on または /voice off で指定する。"""
 
@@ -1186,6 +1197,9 @@ def build_application():
     )
     app.add_handler(
         CommandHandler("voice", toggle_voice_reply, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS))
+    )
+    app.add_handler(
+        CommandHandler("doctor", run_doctor, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS))
     )
     app.add_handler(
         CommandHandler("rules", show_rules, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS))
