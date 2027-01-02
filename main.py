@@ -36,6 +36,7 @@ from heartbeat import INTERVAL_SECONDS, current_commit, state_dir, write_heartbe
 from jobs import JobQueue
 from scheduler import Scheduler
 from store import StoredApprovals, loggable_text, open_store
+import assistant
 import speech
 import voice
 from tools.vscode.send_chat import open_dev_mode, type_into_vscode_chat, submit_vscode_chat
@@ -498,6 +499,10 @@ async def handle_text(update: Update, text: str, from_voice=False):
 
     await update.message.reply_text("⏳ 処理中です。")
 
+    # ── アシスタント（タスク、情報収集など）。処理しなければ次へ ──
+    if await assistant.handle(update.message, text):
+        return
+
     # ── AI秘書（予定の登録、1日の予定）。agent-helper がなければ従来の処理へ ──
     if await handle_secretary(update, text):
         return
@@ -659,6 +664,11 @@ SECRETARY_UNAVAILABLE = (
     "📋 AI秘書が未導入です。Mac miniで macos/agent_helper.swift をビルドしてください"
     "（swiftc -O macos/agent_helper.swift -o ~/agent/bin/agent-helper）。"
 )
+
+
+def setup_assistant():
+    assistant.setup(state_dir(), planner=agent.planner, helper=sec_helper,
+                    owner=lambda: primary_user(), allowed=ALLOWED_TELEGRAM_USER_IDS)
 
 
 def local_tz():
@@ -1037,12 +1047,13 @@ async def _on_start(app):
         # 朝の予定の通知は本番だけ（stagingから重ねて送らない）
         if name == "prod":
             app.bot_data["briefing"] = asyncio.create_task(morning_briefing_loop(app.bot))
+            app.bot_data["assistant"] = asyncio.create_task(assistant.scheduler_loop(app.bot))
 
     await restore_scheduled(app.bot)
 
 
 async def _on_stop(app):
-    for key in ("heartbeat", "briefing"):
+    for key in ("heartbeat", "briefing", "assistant"):
         task = app.bot_data.get(key)
         if task:
             task.cancel()
@@ -1116,6 +1127,7 @@ def build_application():
     app.add_handler(
         CommandHandler("cancel", cancel, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS))
     )
+    assistant.register_handlers(app, build_user_filter(ALLOWED_TELEGRAM_USER_IDS))
     for name, handler in (("home", set_home), ("brief", set_brief), ("calendar", set_calendar)):
         app.add_handler(CommandHandler(name, handler, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS)))
     app.add_handler(
@@ -1133,6 +1145,9 @@ def build_application():
     )
 
     return app
+
+
+setup_assistant()
 
 
 def main():
