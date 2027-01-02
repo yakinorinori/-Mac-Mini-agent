@@ -1,7 +1,7 @@
 """URLやメモを投げ込むと、要点とタグをまとめてMarkdownに保存する。保存したメモの検索。
 
 - URLだけのメッセージ、またはURL＋「要約」「まとめて」「保存」「メモ」→ ページを取得して要約・保存
-- 「メモ: 長い文章」（音声なら「メモ、〜」）、改行を含む300文字以上の文章、800文字以上の文章 → 要約・保存
+- 「メモ: 文章」（音声なら「メモ、〜」。短い一言はそのまま保存）、改行を含む300文字以上の文章、800文字以上の文章 → 要約・保存
 - 「メモ検索 キーワード」「〇〇のメモを探して」/notes キーワード → 検索
 URLに「開いて」などが付いている時は、今までどおりブラウザで開く処理へ回す。
 """
@@ -14,6 +14,7 @@ from assistant.runtime import RT
 
 LONG_TEXT = 300         # 改行を含む長文（貼り付けた文章）
 VERY_LONG_TEXT = 800    # 改行がなくてもメモとみなす長さ（音声の長い指示を取り違えないよう大きめ）
+SHORT_MEMO = 20         # これより短い「メモ、〜」は要約せずに保存する
 _SAVE_WORDS = re.compile(r"要約|まとめ|保存|メモ|記録|読んで")
 _OPEN_WORDS = re.compile(r"開いて|開く|ひらいて|表示して|見せて")
 _MEMO = re.compile(r"^(?:メモ|memo|覚え書き)(?:して)?[:：、,\s]\s*(?P<body>.+)$", re.DOTALL | re.IGNORECASE)
@@ -52,8 +53,11 @@ async def handle(message, text) -> bool:
     memo = _MEMO.match(s)
     if memo or (len(s) >= LONG_TEXT and "\n" in s) or len(s) >= VERY_LONG_TEXT:
         body = memo.group("body").strip() if memo else s
-        if len(body) < 20:
-            return False
+        if len(body) < SHORT_MEMO:
+            # 「メモ、明日は傘を持っていく」のような短い一言は、要約せずそのまま保存する（音声で多い）
+            saved = await asyncio.to_thread(notes.save, {"title": body[:40], "summary": [body], "tags": ["メモ"]}, body)
+            await message.reply_text(f"📝 メモしました: {body}\n💾 {saved['path'].name}（「メモ検索 キーワード」で探せます）")
+            return True
         await message.reply_text("⏳ 要約しています。")
         await _save_and_reply(message, body)
         return True

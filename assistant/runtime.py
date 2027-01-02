@@ -13,6 +13,7 @@ class Runtime:
     bot: Any = None                     # telegram.Bot（定期実行の送信に使う）
     planner: Any = None                 # agent.planner.Planner（ローカルLLMのクライアント）
     helper: Any = None                  # secretary.helper（カレンダー）
+    calendar: Callable[[], Optional[str]] = lambda: None  # 登録先のカレンダー名（AI秘書の /calendar）
     owner: Callable[[], Optional[int]] = lambda: None
     allowed: frozenset = field(default_factory=frozenset)
     clock: Callable[[], datetime] = lambda: datetime.now().astimezone()
