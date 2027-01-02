@@ -688,20 +688,23 @@ def primary_user():
 
 
 async def send_briefing(message, day):
-    if not sec_helper.available():
-        await message.reply_text(SECRETARY_UNAVAILABLE)
-        return
+    """その日の予定に、アシスタントの項目（天気、未読メール、タスクなど）を添えて送る。"""
 
     tz = local_tz()
-    start = datetime.combine(day, clock_time(0, 0), tzinfo=tz)
+    parts = []
 
-    try:
-        events = await asyncio.to_thread(sec_helper.events, start, start + timedelta(days=1))
-    except sec_helper.HelperError as e:
-        await message.reply_text(f"⚠️ 予定を読めませんでした: {e}")
-        return
+    if sec_helper.available():
+        start = datetime.combine(day, clock_time(0, 0), tzinfo=tz)
+        try:
+            events = await asyncio.to_thread(sec_helper.events, start, start + timedelta(days=1))
+            parts.append(sec.briefing_text(day, events, tz))
+        except sec_helper.HelperError as e:
+            parts.append(f"⚠️ 予定を読めませんでした: {e}")
+    else:
+        parts.append(SECRETARY_UNAVAILABLE)
 
-    await message.reply_text(sec.briefing_text(day, events, tz))
+    parts += await assistant.briefing_sections(day)
+    await message.reply_text("\n\n".join(parts))
 
 
 async def handle_secretary(update, text) -> bool:
