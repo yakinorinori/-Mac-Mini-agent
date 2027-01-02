@@ -525,7 +525,10 @@ async def handle_text(update: Update, text: str, from_voice=False):
         return
 
     # ── 音声で、ルールで読めなかった依頼はローカルLLMで言い換えてもう一度試す（アシスタントの話らしい時だけ） ──
-    if from_voice and await assistant.understand(update.message, text):
+    if from_voice and await assistant.understand(
+        update.message, text,
+        secretary=lambda message, rewritten: handle_secretary(SimpleNamespace(message=message), rewritten),
+    ):
         return
 
     plan = await asyncio.to_thread(agent.plan, text)
