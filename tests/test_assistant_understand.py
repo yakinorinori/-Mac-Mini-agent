@@ -154,7 +154,7 @@ def test_main_uses_understand_for_voice_before_planner(monkeypatch):
     import main
     order = []
 
-    async def fake_understand(message, text):
+    async def fake_understand(message, text, **kwargs):
         order.append(("understand", text))
         return True
 

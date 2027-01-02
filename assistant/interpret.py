@@ -1,6 +1,7 @@
 """ルールで読めなかった音声の依頼を、ローカルLLMで「決まった言い方」に言い換えて、もう一度ルールで読む。
 
-例:「企画書のやつ片付いたよ」→「3番終わった」、「さっきコンビニで千五百円くらい使っちゃった」→「コンビニ 1500円」
+例:「企画書のやつ片付いたよ」→「3番終わった」、「さっきコンビニで千五百円くらい使っちゃった」→「コンビニ 1500円」、
+「来週火曜あたり2時ごろ渋谷で打ち合わせ入ってる」→「来週の火曜 2時に渋谷で打ち合わせ」（AI秘書の提案になり、登録はボタン）
 - LLMは言い換えるだけ。登録や完了はこれまでと同じルールが行い、取り消しボタンや承認ボタンもそのまま付く
 - 言い換えた結果は「🧠 〜と受け取りました」と必ず見せる
 - 言い換えに元の依頼にない数（金額、時刻、日付）が入ったら使わない（LLMの思い込みで金額などを作らない）
@@ -25,7 +26,8 @@ _HINT = re.compile(
     r"円|払っ|買っ|使っ|出費|支出|家計|レシート|"
     r"メモ|覚えて|書き留め|リマインド|知らせ|教えて|毎日|毎週|毎月|平日|"
     r"予定に入れ|時間を取|空き|空い|あいた|暇|ひま|"
-    r"振り返|ニュース|天気|傘|チェックリスト|持ち物"
+    r"振り返|ニュース|天気|傘|チェックリスト|持ち物|"
+    r"予定|打ち合わせ|打合せ|会議|ミーティング|面談|面接|病院|歯医者|美容院|約束|待ち合わせ|会う|行く|出かけ|時に|時から|時頃"
 )
 _NUMBER = re.compile(r"\d+")
 _FORBIDDEN = re.compile(r"https?://|www\.|@|＠|返信案|\n")
@@ -42,7 +44,9 @@ FORMS = """\
 - メモ: 「メモ、内容」
 - 天気: 「今日の天気」「明日の天気」
 - 振り返り: 「今日の振り返り」「今週の振り返り」
-- ニュース: 「ニュース」"""
+- ニュース: 「ニュース」
+- カレンダーに予定を入れる: 「日付 時刻に場所で用件」（例: 来週の火曜 2時に渋谷で打ち合わせ、1月10日 午後3時に会議）。
+  その日のうちにやる用事は「日付中に用件」（例: 金曜中に請求書を送る）。日付と時刻は依頼の言い方のまま使う"""
 
 
 def enabled() -> bool:
@@ -78,10 +82,13 @@ def check(rewritten, original: str, tasks) -> str | None:
 
     task_ids = {str(t["id"]) for t in tasks}
     allowed = set(_NUMBER.findall(original))
+    today = RT.now().date()
+    # 「10日の14時」→「1月10日 14時」のように補ってよい月は、今月と来月だけ
+    months = {str(today.month), str(today.month % 12 + 1)}
     for match in _NUMBER.finditer(s):
         number = match.group(0)
-        is_task_number = s[match.end():match.end() + 1] == "番"
-        if number in allowed or (is_task_number and number in task_ids):
+        after = s[match.end():match.end() + 1]
+        if number in allowed or (after == "番" and number in task_ids) or (after == "月" and number in months):
             continue
         return None
     return s

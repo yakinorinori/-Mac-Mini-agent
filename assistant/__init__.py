@@ -86,8 +86,12 @@ class _Interpreted:
         return await self._message.reply_text(text, **kwargs)
 
 
-async def understand(message, text) -> bool:
-    """ルールで読めなかった依頼を、ローカルLLMで決まった言い方にしてから各機能に渡す。処理したら True。"""
+async def understand(message, text, secretary=None) -> bool:
+    """ルールで読めなかった依頼を、ローカルLLMで決まった言い方にしてから各機能に渡す。処理したら True。
+
+    secretary: 予定の依頼を読む処理（main.py のAI秘書）。async (message, text) -> bool。
+    言い換えた文はアシスタントの機能とAI秘書の提案だけに渡す（登録はどちらもボタン。従来のLLMの計画には渡さない）。
+    """
 
     if not understanding.enabled() or not understanding.worth_asking(text):
         return False
@@ -97,7 +101,10 @@ async def understand(message, text) -> bool:
         return False
 
     print("[Assistant] 言い換えで処理を試します")
-    return await handle(_Interpreted(message, f"🧠 「{rewritten}」と受け取りました。"), rewritten)
+    interpreted = _Interpreted(message, f"🧠 「{rewritten}」と受け取りました。")
+    if await handle(interpreted, rewritten):
+        return True
+    return bool(secretary and await secretary(interpreted, rewritten))
 
 
 async def briefing_sections(day) -> list[str]:
