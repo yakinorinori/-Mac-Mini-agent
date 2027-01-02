@@ -65,3 +65,12 @@ def events(start: datetime, end: datetime) -> list:
     data = _call(["events", "--from", start.isoformat(timespec="seconds"),
                   "--to", end.isoformat(timespec="seconds")], CALENDAR_TIMEOUT_SECONDS)
     return data.get("events", []) if isinstance(data, dict) else []
+
+
+OCR_TIMEOUT_SECONDS = 60
+
+
+def ocr(image_path) -> list:
+    """画像の文字を行ごとに返す（macOSのVision）。"""
+    data = _call(["ocr", "--image", str(image_path)], OCR_TIMEOUT_SECONDS)
+    return [str(line) for line in data.get("lines", [])] if isinstance(data, dict) else []

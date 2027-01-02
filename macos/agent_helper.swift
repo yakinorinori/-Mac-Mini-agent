@@ -9,6 +9,7 @@
 //   agent-helper add-event --title 件名 --start ISO8601 --end ISO8601 [--location 場所] [--notes メモ]
 //                          [--alarm-minutes 95] [--all-day] [--calendar カレンダー名]
 //   agent-helper events --from ISO8601 --to ISO8601
+//   agent-helper ocr --image 画像のパス        # 画像の文字を読む（Vision、日本語と英語）
 //
 // 値はすべて引数で受け取る（シェルやAppleScriptに埋め込まない）。
 // 初回はカレンダーへのアクセスの許可ダイアログが出る。
@@ -17,6 +18,7 @@ import CoreLocation
 import EventKit
 import Foundation
 import MapKit
+import Vision
 
 struct HelperError: Error { let message: String }
 
@@ -165,10 +167,23 @@ func listEvents(_ opts: [String: String]) async throws {
     output(["events": items])
 }
 
+// ── 画像の文字（レシートなど） ─────────────────────
+
+func ocr(_ opts: [String: String]) async throws {
+    guard let path = opts["image"] else { fail("--image が必要です") }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["ja-JP", "en-US"]
+    request.usesLanguageCorrection = true
+    try VNImageRequestHandler(url: URL(fileURLWithPath: path)).perform([request])
+    let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    output(["lines": lines])
+}
+
 // ── 入口 ─────────────────────────────────────
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-guard let command = arguments.first else { fail("コマンドを指定してください: route / add-event / events") }
+guard let command = arguments.first else { fail("コマンドを指定してください: route / add-event / events / ocr") }
 let opts = options(Array(arguments.dropFirst()))
 
 Task {
@@ -177,6 +192,7 @@ Task {
         case "route": try await route(opts)
         case "add-event": try await addEvent(opts)
         case "events": try await listEvents(opts)
+        case "ocr": try await ocr(opts)
         default: fail("不明なコマンドです: \(command)")
         }
         exit(0)
