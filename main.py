@@ -1,5 +1,8 @@
 import asyncio
+import json
 import os
+import re
+import secrets
 import tempfile
 import threading
 import time
@@ -21,7 +24,10 @@ from approvals import DEFAULT_TTL_SECONDS
 from config import ALLOWED_TELEGRAM_USER_IDS, TOKEN
 from agent import loop as agent_loop
 from agent.agent import Agent
-from agent.models import Plan
+from agent.models import Plan, Step
+from datetime import datetime, time as clock_time, timedelta
+from secretary import core as sec
+from secretary import helper as sec_helper
 from agent.learned_rules import MIN_SUCCESSES, WINDOW_DAYS, normalize_key
 from agent.executor import ToolManager
 from agent.schemas import plan_requires_approval
@@ -492,6 +498,10 @@ async def handle_text(update: Update, text: str, from_voice=False):
 
     await update.message.reply_text("⏳ 処理中です。")
 
+    # ── AI秘書（予定の登録、1日の予定）。agent-helper がなければ従来の処理へ ──
+    if await handle_secretary(update, text):
+        return
+
     plan = await asyncio.to_thread(agent.plan, text)
 
     if plan is None:
@@ -639,6 +649,281 @@ async def toggle_voice_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text("🔇 読み上げをやめ、文字だけで返します。/voice で切り替えられます。")
 
 
+# ── AI秘書 ──────────────────────────────────
+
+SECRETARY_TTL_SECONDS = 30 * 60
+SECRETARY_PREFIX = "secretary:"
+BRIEF_POLL_SECONDS = 30
+BRIEF_WINDOW_MINUTES = 30
+SECRETARY_UNAVAILABLE = (
+    "📋 AI秘書が未導入です。Mac miniで macos/agent_helper.swift をビルドしてください"
+    "（swiftc -O macos/agent_helper.swift -o ~/agent/bin/agent-helper）。"
+)
+
+
+def local_tz():
+    return datetime.now().astimezone().tzinfo
+
+
+def primary_user():
+    """朝の通知の送り先。許可IDが1人ならその人、複数なら SECRETARY_TELEGRAM_USER_ID。"""
+
+    configured = os.getenv("SECRETARY_TELEGRAM_USER_ID", "").strip()
+
+    if configured:
+        owner = int(configured) if configured.isdigit() else None
+        return owner if owner in ALLOWED_TELEGRAM_USER_IDS else None
+
+    return next(iter(ALLOWED_TELEGRAM_USER_IDS)) if len(ALLOWED_TELEGRAM_USER_IDS) == 1 else None
+
+
+async def send_briefing(message, day):
+    if not sec_helper.available():
+        await message.reply_text(SECRETARY_UNAVAILABLE)
+        return
+
+    tz = local_tz()
+    start = datetime.combine(day, clock_time(0, 0), tzinfo=tz)
+
+    try:
+        events = await asyncio.to_thread(sec_helper.events, start, start + timedelta(days=1))
+    except sec_helper.HelperError as e:
+        await message.reply_text(f"⚠️ 予定を読めませんでした: {e}")
+        return
+
+    await message.reply_text(sec.briefing_text(day, events, tz))
+
+
+async def handle_secretary(update, text) -> bool:
+    """秘書の依頼なら処理して True。そうでなければ False（従来の処理へ）。"""
+
+    now = datetime.now()
+    day = sec.parse_briefing(text, now)
+
+    if day is not None:
+        await send_briefing(update.message, day)
+        return True
+
+    try:
+        appointment = sec.parse_appointment(text, now)
+    except ValueError:
+        if not sec_helper.available():
+            return False
+        await update.message.reply_text("⚠️ 過去の日時のため、予定に入れられません。日付と時刻を確かめてください。")
+        return True
+
+    if appointment is None or not sec_helper.available():
+        return False
+
+    await propose_appointment(update.message, appointment)
+    return True
+
+
+async def propose_appointment(message, appointment):
+    """用事の種類に応じて登録内容を提案し、ボタンで選んでもらう（ボタンが登録の承認になる）。"""
+
+    tz = local_tz()
+    home = store.get_setting("home_address")
+    options, errors = [], {}
+
+    if appointment.kind == sec.OUTING and home:
+        await message.reply_text("⏳ 電車と車の経路を調べています。")
+        options, errors = await asyncio.to_thread(sec.travel_options, appointment, home, sec_helper.route, tz)
+
+    pending_id = secrets.token_hex(4)
+    store.set_setting(SECRETARY_PREFIX + pending_id, json.dumps({
+        "appointment": appointment.to_dict(),
+        "options": [option.to_dict() for option in options],
+        "created": time.time(),
+    }, ensure_ascii=False))
+
+    rows = [[InlineKeyboardButton(f"{sec.MODE_LABELS[o.mode]}で登録", callback_data=f"sec:{pending_id}:{o.mode}")]
+            for o in options]
+    label = "📅 移動なしで登録" if appointment.kind == sec.OUTING else "✅ 登録"
+    rows.append([InlineKeyboardButton(label, callback_data=f"sec:{pending_id}:plain")])
+    rows.append([InlineKeyboardButton("🚫 やめる", callback_data=f"sec:{pending_id}:no")])
+
+    await message.reply_text(
+        sec.proposal_text(appointment, options, errors, home_set=bool(home))
+        + f"\n\n登録する内容を選んでください（{SECRETARY_TTL_SECONDS // 60}分で無効になります）。",
+        reply_markup=InlineKeyboardMarkup(rows),
+    )
+
+
+async def on_secretary_decision(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+
+    if update.effective_user.id not in ALLOWED_TELEGRAM_USER_IDS:
+        await query.answer()
+        return
+
+    _, pending_id, choice = query.data.split(":")
+    key = SECRETARY_PREFIX + pending_id
+    raw = store.get_setting(key)
+    store.delete_setting(key)
+    await query.answer()
+    await query.edit_message_reply_markup(reply_markup=None)
+
+    try:
+        pending = json.loads(raw) if raw else None
+    except ValueError:
+        pending = None
+
+    if not pending or time.time() - pending.get("created", 0) > SECRETARY_TTL_SECONDS:
+        await query.message.reply_text("⌛ この提案は無効になりました。もう一度送ってください。")
+        return
+
+    appointment = sec.Appointment.from_dict(pending["appointment"])
+    plan = Plan(steps=[Step(tool="secretary_add_event", args={"kind": appointment.kind})],
+                route=f"secretary:{appointment.kind}")
+
+    if choice == "no":
+        store.record_run(plan, "rejected", 0, "")
+        await query.message.reply_text("🚫 登録しませんでした。")
+        return
+
+    options = {o["mode"]: sec.TravelOption.from_dict(o) for o in pending.get("options", [])}
+    option = options.get(choice)
+
+    if choice not in ("plain",) and option is None:
+        await query.message.reply_text("⚠️ 選んだ移動手段の提案が見つかりません。もう一度送ってください。")
+        return
+
+    tz = local_tz()
+    arguments = sec.event_arguments(appointment, tz, option)
+    started = time.monotonic()
+
+    try:
+        result = await asyncio.to_thread(
+            sec_helper.add_event, calendar=store.get_setting("secretary_calendar"), **arguments
+        )
+    except sec_helper.HelperError as e:
+        store.record_run(plan, "failed", time.monotonic() - started, "")
+        await query.message.reply_text(f"⚠️ カレンダーに登録できませんでした: {e}")
+        return
+
+    store.record_run(plan, "succeeded", time.monotonic() - started, "")
+    lines = [f"✅ カレンダー「{result.get('calendar', '')}」に登録しました。", sec.describe_appointment(appointment)]
+
+    if option is not None:
+        lines.append(f"{sec.MODE_LABELS[option.mode]}: {option.depart:%H:%M}に家を出る")
+        lines.append(f"⏰ アラーム {option.alarm:%H:%M}（出発の{sec.ALARM_BEFORE_DEPARTURE}分前）")
+    elif appointment.kind == sec.TASK:
+        lines.append(f"⏰ 当日{sec.TASK_ALARM_TIME:%H:%M}に通知します。")
+    else:
+        lines.append(f"⏰ 開始の{arguments['alarm_minutes']}分前に通知します。")
+
+    await query.message.reply_text("\n".join(lines))
+
+
+async def maybe_send_morning_briefing(bot, now=None):
+    """設定した時刻（/brief）から30分以内に、その日の予定を1日1回送る。"""
+
+    value = store.get_setting("brief_time")
+
+    if not value:
+        return
+
+    now = now or datetime.now()
+    hour, minute = (int(part) for part in value.split(":"))
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+    if not target <= now < target + timedelta(minutes=BRIEF_WINDOW_MINUTES):
+        return
+    if store.get_setting("brief_last") == now.date().isoformat():
+        return
+
+    owner = primary_user()
+
+    if owner is None:
+        return
+
+    store.set_setting("brief_last", now.date().isoformat())
+    await send_briefing(ChatReplier(bot, owner), now.date())
+
+
+async def morning_briefing_loop(bot):
+    while True:
+        try:
+            await maybe_send_morning_briefing(bot)
+        except Exception as e:
+            print("[秘書] 朝の通知エラー:", type(e).__name__)
+
+        await asyncio.sleep(BRIEF_POLL_SECONDS)
+
+
+def _command_args(context):
+    return " ".join(context.args).strip() if context and context.args else ""
+
+
+async def set_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/home 住所 で出発地を設定する。/home だけなら今の設定を表示する。"""
+
+    value = _command_args(context)
+
+    if not value:
+        current = store.get_setting("home_address")
+        await update.message.reply_text(
+            f"🏠 出発地: {current}" if current else "🏠 出発地は未設定です。/home 住所 で設定してください（Mac内にだけ保存します）。"
+        )
+        return
+
+    if len(value) > 200:
+        await update.message.reply_text("⚠️ 住所は200文字までにしてください。")
+        return
+
+    store.set_setting("home_address", value)
+    await update.message.reply_text(f"🏠 出発地を設定しました: {value}")
+
+
+async def set_brief(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/brief 07:00 で毎朝その日の予定を送る。/brief off で止める。"""
+
+    value = _command_args(context).replace("：", ":")
+
+    if not value:
+        current = store.get_setting("brief_time")
+        await update.message.reply_text(
+            f"⏰ 毎朝 {current} にその日の予定を送ります。/brief off で止めます。" if current
+            else "⏰ 朝の予定の通知はオフです。/brief 07:00 のように設定してください。"
+        )
+        return
+
+    if value.lower() == "off":
+        store.delete_setting("brief_time")
+        await update.message.reply_text("⏰ 朝の予定の通知を止めました。")
+        return
+
+    match = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", value)
+
+    if not match:
+        await update.message.reply_text("使い方: /brief 07:00 または /brief off")
+        return
+
+    value = f"{int(match.group(1)):02d}:{match.group(2)}"
+    store.set_setting("brief_time", value)
+    await update.message.reply_text(f"⏰ 毎朝 {value} にその日の予定を送ります。")
+
+
+async def set_calendar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/calendar 名前 で登録先のカレンダーを決める。/calendar default で既定に戻す。"""
+
+    value = _command_args(context)
+
+    if not value:
+        current = store.get_setting("secretary_calendar")
+        await update.message.reply_text(f"📅 登録先: {current or '既定のカレンダー'}")
+        return
+
+    if value.lower() == "default":
+        store.delete_setting("secretary_calendar")
+        await update.message.reply_text("📅 登録先を既定のカレンダーに戻しました。")
+        return
+
+    store.set_setting("secretary_calendar", value[:100])
+    await update.message.reply_text(f"📅 登録先を「{value[:100]}」にしました。")
+
+
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """未開始の処理と予約中の遅延実行を取り消す。実行中の処理は止められない。"""
 
@@ -749,13 +1034,18 @@ async def _on_start(app):
         name = os.getenv("AGENT_NAME", "prod")
         app.bot_data["heartbeat"] = asyncio.create_task(heartbeat_loop(directory, name))
 
+        # 朝の予定の通知は本番だけ（stagingから重ねて送らない）
+        if name == "prod":
+            app.bot_data["briefing"] = asyncio.create_task(morning_briefing_loop(app.bot))
+
     await restore_scheduled(app.bot)
 
 
 async def _on_stop(app):
-    task = app.bot_data.get("heartbeat")
-    if task:
-        task.cancel()
+    for key in ("heartbeat", "briefing"):
+        task = app.bot_data.get(key)
+        if task:
+            task.cancel()
 
     jobs.close()
 
@@ -825,6 +1115,11 @@ def build_application():
     )
     app.add_handler(
         CommandHandler("cancel", cancel, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS))
+    )
+    for name, handler in (("home", set_home), ("brief", set_brief), ("calendar", set_calendar)):
+        app.add_handler(CommandHandler(name, handler, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS)))
+    app.add_handler(
+        CallbackQueryHandler(on_secretary_decision, pattern=r"^sec:[0-9a-f]{8}:(transit|automobile|plain|no)$")
     )
     app.add_handler(
         CommandHandler("voice", toggle_voice_reply, filters=build_user_filter(ALLOWED_TELEGRAM_USER_IDS))
