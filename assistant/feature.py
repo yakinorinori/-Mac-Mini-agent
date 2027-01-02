@@ -31,4 +31,7 @@ class Feature:
     handle_photo: Optional[Callable[..., Awaitable[bool]]] = None
     # ボタンを押した後もボタンを残す（チェックリストのように、同じメッセージを書き換える機能）
     keep_markup: bool = False
+    # 音声（「1つ目で」「取り消して」「はい」）でも選んでよいボタンの操作名（callback_data の payload の先頭）。
+    # Mac内の記録だけを変える操作に限る。カレンダー登録や送信など承認が必要な操作は入れない（ボタンだけ）
+    voice_actions: tuple = ()
     help: str = ""

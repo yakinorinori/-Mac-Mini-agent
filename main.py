@@ -507,6 +507,13 @@ async def handle_text(update: Update, text: str, from_voice=False):
         # 音声メモとAlexaの言い回し（言いよどみ、漢数字、「〜してください」）を文字の依頼の形にそろえる
         text = assistant.normalize_spoken(text)
 
+        # 「1つ目で」「取り消して」: 直前のアシスタントのボタンを音声で選ぶ（承認が必要な操作はボタンだけ）
+        if await assistant.voice_choice(update.message, text):
+            return
+
+    # 新しい依頼なので、前の依頼のボタンは音声で選べないようにする
+    assistant.forget_choices()
+
     await update.message.reply_text("⏳ 処理中です。")
 
     # ── アシスタント（タスク、情報収集など）。処理しなければ次へ ──

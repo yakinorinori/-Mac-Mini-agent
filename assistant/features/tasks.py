@@ -296,5 +296,6 @@ FEATURE = Feature(
     on_callback=on_callback,
     commands={"tasks": cmd_tasks, "done": cmd_done},
     jobs=[DailyJob("task_digest", "task_digest_time", "09:00", daily_digest)],
+    voice_actions=("undo",),
     help="タスク: 「来週の月曜までに資料確認しなきゃ」で追加、「タスク」で一覧、「3番終わった」で完了、「30分空いた」で提案",
 )

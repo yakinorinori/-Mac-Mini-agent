@@ -270,5 +270,6 @@ FEATURE = Feature(
     tick=tick,
     keep_markup=True,
     commands={"routine": cmd_routine, "checklist": cmd_checklist},
+    voice_actions=("ack", "chk", "reset"),
     help="定期リマインダー: 「毎週火曜の8時にゴミ出しをリマインド」。チェックリスト: 「チェックリスト 旅行の持ち物: 充電器、歯ブラシ」",
 )

@@ -408,5 +408,6 @@ FEATURE = Feature(
     handle=handle,
     on_callback=on_callback,
     commands={"focus": cmd_focus},
+    voice_actions=("task",),
     help="タスクの時間確保: 「3番を予定に入れて」で空き時間の候補、「今週のタスクを空き時間に入れて」でまとめて登録（/focus で時間帯）",
 )

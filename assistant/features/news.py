@@ -207,5 +207,6 @@ FEATURE = Feature(
     on_callback=on_callback,
     commands={"topic": cmd_topic, "feed": cmd_feed},
     jobs=[DailyJob("news_digest", "news_digest_time", "12:00", daily_digest)],
+    voice_actions=("save",),
     help="ニュース: /topic add キーワード で arXiv・Hacker News・GitHub を巡回、毎日12時に3行要約。「ニュース」で今すぐ",
 )

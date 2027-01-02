@@ -157,5 +157,6 @@ FEATURE = Feature(
     name="drafts",
     handle=handle,
     on_callback=on_callback,
+    voice_actions=("polite", "short", "retry"),
     help="返信案: 「返信案 丁寧めに断る」の下に受け取った文章を貼る。日程の依頼ならカレンダーの空きから候補を出す",
 )

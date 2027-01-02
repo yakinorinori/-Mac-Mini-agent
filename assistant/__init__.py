@@ -7,6 +7,7 @@ main.py とのつなぎ目はこのファイルだけ:
 - scheduler_loop(bot): 定期実行（本番だけ）
 - normalize_spoken(text): 音声メモとAlexaの依頼文の言い回しをそろえる
 - understand(message, text): ルールで読めなかった音声の依頼を、ローカルLLMで言い換えてもう一度試す
+- voice_choice(message, text): 音声でボタンを選ぶ（「1つ目で」「取り消して」）。forget_choices(): 新しい依頼の前に忘れる
 機能を足す時は assistant/features/ にファイルを作り、features/__init__.py の一覧に加える。
 """
 import asyncio
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from telegram.ext import CallbackQueryHandler, CommandHandler
 
-from assistant import interpret as understanding
+from assistant import choices, interpret as understanding
 from assistant.db import Database
 from assistant.features import FEATURES
 from assistant.runtime import RT
@@ -39,7 +40,23 @@ def setup(state_directory, planner=None, helper=None, owner=None, allowed=frozen
         RT.calendar = calendar
 
 
+class _Recorder:
+    """返信にボタンがあれば覚える（音声で選べるように）。ほかはそのまま元のメッセージへ。"""
+
+    def __init__(self, message):
+        self._message = message
+
+    def __getattr__(self, name):
+        return getattr(self._message, name)
+
+    async def reply_text(self, text, **kwargs):
+        result = await self._message.reply_text(text, **kwargs)
+        choices.remember(kwargs.get("reply_markup"))
+        return result
+
+
 async def handle(message, text) -> bool:
+    message = _Recorder(message)
     for feature in FEATURES:
         if feature.handle is None:
             continue
@@ -54,11 +71,11 @@ async def handle(message, text) -> bool:
 
 
 class _Interpreted:
-    """最初の返信の前に「🧠 〜と受け取りました」を付ける（言い換えたことを必ず見せる。音声なら読み上げる）。"""
+    """最初の返信の前に一言（「🧠 〜と受け取りました」など）を付ける。音声なら一緒に読み上げる。"""
 
-    def __init__(self, message, rewritten):
+    def __init__(self, message, note):
         self._message = message
-        self._note = f"🧠 「{rewritten}」と受け取りました。"
+        self._note = note
 
     def __getattr__(self, name):
         return getattr(self._message, name)
@@ -80,7 +97,7 @@ async def understand(message, text) -> bool:
         return False
 
     print("[Assistant] 言い換えで処理を試します")
-    return await handle(_Interpreted(message, rewritten), rewritten)
+    return await handle(_Interpreted(message, f"🧠 「{rewritten}」と受け取りました。"), rewritten)
 
 
 async def briefing_sections(day) -> list[str]:
@@ -103,6 +120,7 @@ async def briefing_sections(day) -> list[str]:
 async def handle_photo(message, path) -> bool:
     """写真を処理できる機能に順に渡す。処理したら True。"""
 
+    message = _Recorder(message)
     for feature in FEATURES:
         if feature.handle_photo is None:
             continue
@@ -226,15 +244,41 @@ async def cmd_features(update, context):
     await update.message.reply_text("\n".join(lines))
 
 
-async def on_callback(update, context):
-    query = update.callback_query
+class _RecordingQuery:
+    """ボタンの処理が出す新しいボタン（チェックリストの書き換えなど）も覚える。"""
 
-    if update.effective_user.id not in RT.allowed:
-        await query.answer()
-        return
+    def __init__(self, query):
+        self._query = query
+        self.message = _Recorder(query.message)
 
-    await query.answer()
-    _, name, payload = query.data.split(":", 2)
+    def __getattr__(self, name):
+        return getattr(self._query, name)
+
+    async def edit_message_text(self, text, **kwargs):
+        result = await self._query.edit_message_text(text, **kwargs)
+        choices.remember(kwargs.get("reply_markup"))
+        return result
+
+
+class _VoiceQuery:
+    """音声で選んだ時のボタンの代わり。返事は新しいメッセージで送る（元のメッセージは書き換えられないため）。"""
+
+    def __init__(self, data, message):
+        self.data = data
+        self.message = message
+
+    async def answer(self, *args, **kwargs):
+        return None
+
+    async def edit_message_reply_markup(self, *args, **kwargs):
+        return None
+
+    async def edit_message_text(self, text, **kwargs):
+        return await self.message.reply_text(text, **kwargs)
+
+
+async def _dispatch(query, data):
+    _, name, payload = data.split(":", 2)
     feature = next((f for f in FEATURES if f.name == name and f.on_callback), None)
 
     if feature is None:
@@ -251,6 +295,50 @@ async def on_callback(update, context):
     except Exception as e:
         print(f"[Assistant] {name} ボタンのエラー:", type(e).__name__)
         await query.message.reply_text(f"⚠️ 処理でエラーが発生しました: {type(e).__name__}")
+
+
+async def on_callback(update, context):
+    query = update.callback_query
+
+    if update.effective_user.id not in RT.allowed:
+        await query.answer()
+        return
+
+    await query.answer()
+    await _dispatch(_RecordingQuery(query), query.data)
+
+
+NO_CHOICE = "🔘 音声で選べる候補がありません（10分たったか、別の依頼の後です）。ボタンで選んでください。"
+LOCKED = "🔒 「{label}」はカレンダー登録など承認が必要な操作なので、ボタンで押してください。"
+
+
+def forget_choices():
+    """新しい依頼を受けた時に呼ぶ。前の依頼のボタンを、音声で取り違えて押さないようにする。"""
+    choices.forget()
+
+
+async def voice_choice(message, text) -> bool:
+    """音声でアシスタントのボタンを選ぶ。処理したら True（選べない理由を返した時も True）。"""
+
+    options = choices.current()
+    option = choices.pick(text, options)
+
+    if option is None:
+        if choices.is_choice_phrase(text):
+            # 「はい」「1つ目で」なのに選べない。ほかの処理（LLMなど）へは回さない
+            await message.reply_text(NO_CHOICE if not options else "🔘 どのボタンか分かりませんでした。「1つ目で」のように番号で言うか、ボタンで選んでください。")
+            return True
+        return False
+
+    if not option["safe"]:
+        await message.reply_text(LOCKED.format(label=choices._core(option["label"])))
+        return True
+
+    choices.forget()
+    print("[Assistant] 音声でボタンを選びました")
+    query = _VoiceQuery(option["data"], _Recorder(_Interpreted(message, f"🔘 「{choices._core(option['label'])}」を選びました。")))
+    await _dispatch(query, option["data"])
+    return True
 
 
 def register_handlers(app, user_filter):
