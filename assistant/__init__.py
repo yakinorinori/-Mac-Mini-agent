@@ -47,6 +47,23 @@ async def handle(message, text) -> bool:
     return False
 
 
+async def briefing_sections(day) -> list[str]:
+    """各機能のブリーフィング用の文章を集める。失敗した機能は飛ばす。"""
+
+    sections = []
+    for feature in FEATURES:
+        if feature.briefing is None:
+            continue
+        try:
+            text = await feature.briefing(day)
+        except Exception as e:
+            print(f"[Assistant] {feature.name} ブリーフィングのエラー:", type(e).__name__)
+            continue
+        if text:
+            sections.append(text)
+    return sections
+
+
 # ── 定期実行 ────────────────────────────────
 
 def all_jobs():

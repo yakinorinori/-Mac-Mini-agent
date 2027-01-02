@@ -96,6 +96,9 @@ class Database:
                               (status, done_at, task_id, OPEN if status != OPEN else DONE))
         return cursor.rowcount == 1
 
+    def set_due(self, task_id, due):
+        self.execute("UPDATE tasks SET due = ? WHERE id = ?", (due.isoformat() if due else None, task_id))
+
     def tasks_done_between(self, start: float, end: float) -> list[dict]:
         return self.rows("SELECT * FROM tasks WHERE status = ? AND done_at >= ? AND done_at < ? ORDER BY done_at",
                          (DONE, start, end))

@@ -25,4 +25,6 @@ class Feature:
     jobs: list = field(default_factory=list)
     # 毎分呼ばれる処理（会議前のお知らせなど）。async (now)
     tick: Optional[Callable[..., Awaitable[None]]] = None
+    # 朝のブリーフィング（/brief と「今日の予定」）に添える文章。async (day) -> str | None
+    briefing: Optional[Callable[..., Awaitable[Optional[str]]]] = None
     help: str = ""
