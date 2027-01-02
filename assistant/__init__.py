@@ -6,6 +6,7 @@ main.py とのつなぎ目はこのファイルだけ:
 - register_handlers(app, user_filter): コマンドとボタン
 - scheduler_loop(bot): 定期実行（本番だけ）
 - normalize_spoken(text): 音声メモとAlexaの依頼文の言い回しをそろえる
+- understand(message, text): ルールで読めなかった音声の依頼を、ローカルLLMで言い換えてもう一度試す
 機能を足す時は assistant/features/ にファイルを作り、features/__init__.py の一覧に加える。
 """
 import asyncio
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from telegram.ext import CallbackQueryHandler, CommandHandler
 
+from assistant import interpret as understanding
 from assistant.db import Database
 from assistant.features import FEATURES
 from assistant.runtime import RT
@@ -49,6 +51,36 @@ async def handle(message, text) -> bool:
             await message.reply_text(f"⚠️ {feature.name} の処理でエラーが発生しました: {type(e).__name__}")
             return True
     return False
+
+
+class _Interpreted:
+    """最初の返信の前に「🧠 〜と受け取りました」を付ける（言い換えたことを必ず見せる。音声なら読み上げる）。"""
+
+    def __init__(self, message, rewritten):
+        self._message = message
+        self._note = f"🧠 「{rewritten}」と受け取りました。"
+
+    def __getattr__(self, name):
+        return getattr(self._message, name)
+
+    async def reply_text(self, text, **kwargs):
+        if self._note:
+            text, self._note = f"{self._note}\n{text}", None
+        return await self._message.reply_text(text, **kwargs)
+
+
+async def understand(message, text) -> bool:
+    """ルールで読めなかった依頼を、ローカルLLMで決まった言い方にしてから各機能に渡す。処理したら True。"""
+
+    if not understanding.enabled() or not understanding.worth_asking(text):
+        return False
+
+    rewritten = await asyncio.to_thread(understanding.rewrite, text)
+    if not rewritten:
+        return False
+
+    print("[Assistant] 言い換えで処理を試します")
+    return await handle(_Interpreted(message, rewritten), rewritten)
 
 
 async def briefing_sections(day) -> list[str]:
@@ -175,9 +207,22 @@ async def cmd_times(update, context):
     await update.message.reply_text("\n".join(lines))
 
 
+async def cmd_understand(update, context):
+    """/understand on|off。音声の依頼をローカルLLMで言い換えるか。"""
+
+    value = (context.args[0].lower() if context and context.args else "")
+    if value in ("on", "off"):
+        RT.db.set(understanding.SETTING, value)
+    state = "オン" if RT.db.get(understanding.SETTING, "on") != "off" else "オフ"
+    await update.message.reply_text(
+        f"🧠 読めなかった音声の依頼をローカルLLMで言い換える: {state}（/understand on|off で切り替え）"
+    )
+
+
 async def cmd_features(update, context):
     lines = ["🤖 アシスタントでできること"] + [f"・{f.help}" for f in FEATURES if f.help]
     lines.append("・/times 定期実行の時刻の確認と変更")
+    lines.append("・/understand 読めなかった音声の依頼をローカルLLMで言い換える（オン/オフ）")
     await update.message.reply_text("\n".join(lines))
 
 
@@ -209,7 +254,7 @@ async def on_callback(update, context):
 
 
 def register_handlers(app, user_filter):
-    commands = {"times": cmd_times, "features": cmd_features}
+    commands = {"times": cmd_times, "features": cmd_features, "understand": cmd_understand}
     for feature in FEATURES:
         commands.update(feature.commands)
     for name, callback in commands.items():
